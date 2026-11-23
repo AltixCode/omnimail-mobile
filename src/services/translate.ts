@@ -3,7 +3,7 @@ import { TranslationResult } from "../types";
 
 const AI_PROXY_URL = "https://aiproxy.itsata.com/v1/chat/completions";
 const AI_PROXY_TOKEN = "sk-cpa-atx-8e792fb14a5cd60321ea89f0714b2d9e";
-const AI_PROXY_MODEL = "gemini-flash-lite";
+const AI_PROXY_MODEL = "gemini-4-hydrogen-low";
 
 // In-memory cache for translations in the mobile app session
 const translationCache = new Map<string, TranslationResult>();
