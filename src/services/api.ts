@@ -4,6 +4,7 @@ import {
   setAuthToken,
   setUser,
   clearAllAuthData,
+  clearAllUserData,
 } from "./storage";
 import {
   User,
@@ -172,6 +173,14 @@ export const api = {
       } finally {
         await clearAllAuthData();
       }
+    },
+
+    async deleteAccount(): Promise<{ success: boolean }> {
+      const result = await request<{ success: boolean }>("/api/auth/account", {
+        method: "DELETE",
+      });
+      await clearAllUserData();
+      return result;
     },
   },
 

@@ -23,6 +23,7 @@ interface AuthContextValue {
     customServerUrl?: string
   ) => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   refreshSession: () => Promise<void>;
 }
 
@@ -134,6 +135,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const deleteAccount = async () => {
+    try {
+      await unregisterDevicePushTokenAsync();
+    } catch (e) {
+      console.warn("Error unregistering push token before account deletion:", e);
+    }
+    await api.auth.deleteAccount();
+    setUser(null);
+    setToken(null);
+    setIsAuthenticated(false);
+  };
+
   const refreshSession = async () => {
     await restoreSession();
   };
@@ -150,6 +163,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         logout,
+        deleteAccount,
         refreshSession,
       }}
     >

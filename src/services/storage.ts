@@ -153,6 +153,17 @@ export async function clearAllAuthData(): Promise<void> {
   }
 }
 
+export async function clearAllUserData(): Promise<void> {
+  try {
+    await deleteItem(KEYS.AUTH_TOKEN);
+    await deleteItem(KEYS.USER);
+    await deleteItem(KEYS.DEVICE_TOKEN);
+    await deleteItem(KEYS.CONTACTS);
+  } catch (error) {
+    console.error("Error clearing user data:", error);
+  }
+}
+
 export async function getStoredContacts(): Promise<ContactEntry[]> {
   try {
     const raw = await getItem(KEYS.CONTACTS);

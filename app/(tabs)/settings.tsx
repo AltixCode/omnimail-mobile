@@ -9,6 +9,8 @@ import {
   Alert,
   ActivityIndicator,
   Modal,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Notifications from "expo-notifications";
@@ -35,6 +37,8 @@ import {
   Download,
   Upload,
   FileJson,
+  Trash2,
+  AlertTriangle,
 } from "lucide-react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
@@ -57,7 +61,7 @@ import { AddAccountModal } from "../../src/components/AddAccountModal";
 import { Spacing, Typography } from "../../src/constants/theme";
 
 export default function SettingsScreen() {
-  const { user, serverUrl, logout } = useAuth();
+  const { user, serverUrl, logout, deleteAccount } = useAuth();
   const { colors, isDark, toggleTheme } = useTheme();
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
@@ -94,6 +98,12 @@ export default function SettingsScreen() {
   // JSON Backup state
   const [isExportingAccounts, setIsExportingAccounts] = useState(false);
   const [isImportingAccounts, setIsImportingAccounts] = useState(false);
+
+  // Account deletion state
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleExportAccountsJson = async () => {
     try {
@@ -367,6 +377,44 @@ export default function SettingsScreen() {
         onPress: () => logout(),
       },
     ]);
+  };
+
+  const openDeleteModal = () => {
+    setDeleteConfirmText("");
+    setDeleteError(null);
+    setDeleteModalVisible(true);
+  };
+
+  const closeDeleteModal = () => {
+    if (deletingAccount) return;
+    setDeleteModalVisible(false);
+    setDeleteConfirmText("");
+    setDeleteError(null);
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deleteConfirmText.trim().toUpperCase() !== "DELETE") {
+      setDeleteError("Please type DELETE to confirm.");
+      return;
+    }
+
+    try {
+      setDeletingAccount(true);
+      setDeleteError(null);
+      await deleteAccount();
+      setDeleteModalVisible(false);
+      setDeleteConfirmText("");
+      Alert.alert(
+        "Account Deleted",
+        "Your OmniMail account and all associated data have been permanently deleted.",
+      );
+    } catch (err: any) {
+      setDeleteError(
+        err?.message || "Failed to delete account. Please try again.",
+      );
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   const maskToken = (token: string) => {
@@ -974,15 +1022,65 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Logout Button */}
+        {/* Logout & Danger Zone */}
         <View style={styles.logoutWrapper}>
           <Button
             title="Sign Out"
             onPress={handleLogout}
-            variant="danger"
+            variant="outline"
             size="lg"
-            icon={<LogOut size={18} color="#FFFFFF" />}
+            icon={<LogOut size={18} color={colors.primary} />}
           />
+        </View>
+
+        <View
+          style={[
+            styles.sectionCard,
+            styles.dangerCard,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.danger,
+              marginBottom: Spacing.xxxl,
+            },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <AlertTriangle
+                size={20}
+                color={colors.danger}
+                style={{ marginRight: 8 }}
+              />
+              <Text
+                style={[
+                  styles.sectionTitle,
+                  { color: colors.danger, marginBottom: 0 },
+                ]}
+              >
+                Delete Account
+              </Text>
+            </View>
+          </View>
+          <Text
+            style={[styles.sectionSubtitle, { color: colors.textSecondary }]}
+          >
+            Permanently delete your OmniMail account and all synced mail configs,
+            messages, calendars, trusted senders, and push tokens. This cannot be
+            undone.
+          </Text>
+          <TouchableOpacity
+            testID="delete-account-button"
+            accessibilityRole="button"
+            accessibilityLabel="Delete Account"
+            onPress={openDeleteModal}
+            style={[
+              styles.deleteAccountButton,
+              { backgroundColor: colors.danger },
+            ]}
+          >
+            <Trash2 size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+            <Text style={styles.deleteAccountButtonText}>Delete Account</Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -1070,6 +1168,120 @@ export default function SettingsScreen() {
             </ScrollView>
           </View>
         </SafeAreaView>
+      </Modal>
+
+      {/* Delete Account Confirmation Modal */}
+      <Modal
+        visible={deleteModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeDeleteModal}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.deleteModalBackdrop}
+        >
+          <View
+            style={[
+              styles.deleteModalCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                <AlertTriangle
+                  size={20}
+                  color={colors.danger}
+                  style={{ marginRight: 8 }}
+                />
+                <Text style={[styles.modalTitle, { color: colors.danger }]}>
+                  Delete Account Permanently
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={closeDeleteModal}
+                disabled={deletingAccount}
+                hitSlop={8}
+              >
+                <X size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.deleteModalBody, { color: colors.textSecondary }]}>
+              This will permanently delete your OmniMail account
+              {user?.email ? ` (${user.email})` : ""} along with all connected
+              mailbox settings, synced messages, calendars, trusted senders,
+              scheduled emails, and device push tokens. This action cannot be
+              undone. Your external email providers (Gmail, Fastmail, iCloud) are
+              not affected.
+            </Text>
+
+            <Input
+              testID="delete-account-confirm-input"
+              label="Type DELETE to confirm"
+              placeholder="DELETE"
+              value={deleteConfirmText}
+              onChangeText={(text) => {
+                setDeleteConfirmText(text);
+                if (deleteError) setDeleteError(null);
+              }}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              error={deleteError}
+            />
+
+            <View style={styles.deleteModalActions}>
+              <Button
+                title="Cancel"
+                onPress={closeDeleteModal}
+                variant="outline"
+                disabled={deletingAccount}
+                style={{ flex: 1 }}
+              />
+              <TouchableOpacity
+                testID="confirm-delete-account-button"
+                accessibilityRole="button"
+                accessibilityLabel="Permanently Delete Account"
+                disabled={
+                  deletingAccount ||
+                  deleteConfirmText.trim().toUpperCase() !== "DELETE"
+                }
+                onPress={handleConfirmDeleteAccount}
+                style={[
+                  styles.deleteAccountConfirmBtn,
+                  {
+                    backgroundColor:
+                      deletingAccount ||
+                      deleteConfirmText.trim().toUpperCase() !== "DELETE"
+                        ? colors.border
+                        : colors.danger,
+                  },
+                ]}
+              >
+                {deletingAccount ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Trash2 size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text
+                      style={[
+                        styles.deleteAccountConfirmBtnText,
+                        {
+                          color:
+                            deleteConfirmText.trim().toUpperCase() !== "DELETE"
+                              ? colors.textMuted
+                              : "#FFFFFF",
+                        },
+                      ]}
+                    >
+                      Permanently Delete Account
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -1241,7 +1453,59 @@ const styles = StyleSheet.create({
   },
   logoutWrapper: {
     marginTop: Spacing.sm,
-    marginBottom: Spacing.xxxl,
+    marginBottom: Spacing.lg,
+  },
+  dangerCard: {
+    borderWidth: 1.5,
+  },
+  deleteAccountButton: {
+    marginTop: Spacing.sm,
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deleteAccountButtonText: {
+    color: "#FFFFFF",
+    fontSize: Typography.sizes.base,
+    fontWeight: Typography.weights.semibold,
+  },
+  deleteModalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "center",
+    padding: Spacing.lg,
+  },
+  deleteModalCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: Spacing.lg,
+  },
+  deleteModalBody: {
+    fontSize: Typography.sizes.sm,
+    lineHeight: 20,
+    marginBottom: Spacing.md,
+  },
+  deleteModalActions: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: Spacing.sm,
+  },
+  deleteAccountConfirmBtn: {
+    flex: 1.4,
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deleteAccountConfirmBtnText: {
+    fontSize: Typography.sizes.sm,
+    fontWeight: Typography.weights.semibold,
+    textAlign: "center",
   },
   trustedSendersHint: {
     fontSize: Typography.sizes.xs,
