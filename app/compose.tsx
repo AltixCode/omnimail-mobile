@@ -179,6 +179,13 @@ export default function ComposeScreen() {
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [lastSavedTime, setLastSavedTime] = useState<Date | null>(null);
   const draftSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const draftIdRef = useRef<string | null>(params.draftId || null);
+  const isSavingDraftRef = useRef<boolean>(false);
+  const queuedAutoSaveRef = useRef<boolean>(false);
+  const isFinalizedRef = useRef<boolean>(false);
+  const lastSavedFingerprintRef = useRef<string | null>(null);
+  const loadedDraftIdRef = useRef<string | null>(null);
+  const loadedScheduledIdRef = useRef<string | null>(null);
 
   // Contacts memory and auto-complete state
   const [contacts, setContacts] = useState<ContactEntry[]>([]);
@@ -369,17 +376,28 @@ export default function ComposeScreen() {
 
   const commitCurrentInput = (field: "to" | "cc") => {
     const inputVal = field === "to" ? toInput : ccInput;
-    const clean = inputVal.trim().replace(/^<|>$/g, "").replace(/[,;]/g, "");
-    if (clean) {
+    const parts = inputVal
+      .split(/[,;]/)
+      .map((s) => s.trim().replace(/^<|>$/g, "").replace(/[,;]/g, ""))
+      .filter(Boolean);
+    if (parts.length > 0) {
       if (field === "to") {
-        if (!toChips.includes(clean)) {
-          setToChips((prev) => [...prev, clean]);
-        }
+        setToChips((prev) => {
+          const next = [...prev];
+          for (const item of parts) {
+            if (!next.includes(item)) next.push(item);
+          }
+          return next;
+        });
         setToInput("");
       } else {
-        if (!ccChips.includes(clean)) {
-          setCcChips((prev) => [...prev, clean]);
-        }
+        setCcChips((prev) => {
+          const next = [...prev];
+          for (const item of parts) {
+            if (!next.includes(item)) next.push(item);
+          }
+          return next;
+        });
         setCcInput("");
       }
     }
@@ -617,19 +635,32 @@ export default function ComposeScreen() {
     loadTimezonePreference();
   }, []);
 
-  // If editing an existing scheduled email, fetch full details
+  // If editing an existing scheduled email, fetch full details once per ID
   useEffect(() => {
-    if (params.scheduledId) {
+    if (params.scheduledId && loadedScheduledIdRef.current !== params.scheduledId) {
+      loadedScheduledIdRef.current = params.scheduledId;
       loadScheduledEmail(params.scheduledId);
     }
   }, [params.scheduledId]);
 
-  // If opening an existing draft, fetch full details
+  // If opening an existing draft, fetch full details once per ID
   useEffect(() => {
-    if (params.draftId) {
+    if (params.draftId && loadedDraftIdRef.current !== params.draftId) {
+      loadedDraftIdRef.current = params.draftId;
       loadDraftEmail(params.draftId);
     }
   }, [params.draftId]);
+
+  // Cancel pending auto-save timer and block post-unmount draft resurrection
+  useEffect(() => {
+    return () => {
+      isFinalizedRef.current = true;
+      if (draftSaveTimeoutRef.current) {
+        clearTimeout(draftSaveTimeoutRef.current);
+        draftSaveTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const loadAccounts = async () => {
     try {
@@ -787,17 +818,29 @@ export default function ComposeScreen() {
           true;
         `);
 
-        if (msg.attachments && Array.isArray(msg.attachments)) {
-          setAttachments(
-            msg.attachments.map((att: any) => ({
-              name: att.filename,
-              size: att.size || 0,
-              mimeType: att.contentType || "application/octet-stream",
-              dataBase64: att.dataBase64,
-            })),
-          );
+        const loadedAttachments: LocalAttachment[] =
+          msg.attachments && Array.isArray(msg.attachments)
+            ? msg.attachments.map((att: any) => ({
+                name: att.filename,
+                size: att.size || 0,
+                mimeType: att.contentType || "application/octet-stream",
+                dataBase64: att.dataBase64,
+              }))
+            : [];
+
+        if (loadedAttachments.length > 0) {
+          setAttachments(loadedAttachments);
         }
+        draftIdRef.current = id;
         setDraftId(id);
+        lastSavedFingerprintRef.current = JSON.stringify({
+          accountId: msg.accountId || selectedAccountId || "",
+          to: toArr.map((s) => s.trim().replace(/^<|>$/g, "")).filter(Boolean),
+          cc: cleanedCc,
+          subject: (msg.subject || "").trim(),
+          bodyHtml: cleanRedundantListMarkers(bodyHtmlContent),
+          attachments: loadedAttachments.map((a) => `${a.name}:${a.size}:${a.uri || ""}`),
+        });
         setDraftStatus("saved");
       }
     } catch (err: any) {
@@ -926,21 +969,85 @@ export default function ComposeScreen() {
     return true;
   };
 
-  const handleSaveDraft = async (isAutoSave: boolean = false) => {
-    if (isScheduledEdit) return;
+  const latestDraftStateRef = useRef({
+    selectedAccountId,
+    accounts,
+    toChips,
+    toInput,
+    ccChips,
+    ccInput,
+    subject,
+    editorHtml,
+    attachments,
+    sending,
+    isScheduledEdit,
+  });
+  latestDraftStateRef.current = {
+    selectedAccountId,
+    accounts,
+    toChips,
+    toInput,
+    ccChips,
+    ccInput,
+    subject,
+    editorHtml,
+    attachments,
+    sending,
+    isScheduledEdit,
+  };
 
-    const accId = selectedAccountId || accounts[0]?.id;
+  const getEncodedAttachmentsFromList = async (list: LocalAttachment[]) => {
+    if (list.length === 0) return [];
+    return await Promise.all(
+      list.map(async (att) => {
+        let base64Data = att.dataBase64 || "";
+        if (!base64Data && att.uri) {
+          if (Platform.OS === "web") {
+            const fetchRes = await fetch(att.uri);
+            const blob = await fetchRes.blob();
+            base64Data = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const resStr = (reader.result as string) || "";
+                const commaIdx = resStr.indexOf(",");
+                resolve(commaIdx !== -1 ? resStr.slice(commaIdx + 1) : resStr);
+              };
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+          } else {
+            base64Data = await FileSystem.readAsStringAsync(att.uri, {
+              encoding: FileSystem.EncodingType.Base64,
+            });
+          }
+        }
+        return {
+          filename: att.name,
+          content: base64Data,
+          contentType: att.mimeType,
+          size: att.size,
+        };
+      }),
+    );
+  };
+
+  const handleSaveDraft = async (isAutoSave: boolean = false) => {
+    const state = latestDraftStateRef.current;
+    if (state.isScheduledEdit || state.sending || isFinalizedRef.current) return;
+
+    const accId = state.selectedAccountId || state.accounts[0]?.id;
     if (!accId) return;
 
-    const finalTo = getCleanRecipients(toChips, toInput);
-    const finalCc = getCleanRecipients(ccChips, ccInput);
-    const plain = htmlToPlainText(editorHtml);
+    const finalTo = getCleanRecipients(state.toChips, state.toInput);
+    const finalCc = getCleanRecipients(state.ccChips, state.ccInput);
+    const cleanHtml = cleanRedundantListMarkers(state.editorHtml);
+    const plain = htmlToPlainText(cleanHtml);
     const hasAnyContent =
       finalTo.length > 0 ||
       finalCc.length > 0 ||
-      subject.trim().length > 0 ||
+      state.subject.trim().length > 0 ||
       plain.length > 0 ||
-      attachments.length > 0;
+      state.attachments.length > 0;
 
     if (!hasAnyContent) {
       if (!isAutoSave) {
@@ -949,26 +1056,57 @@ export default function ComposeScreen() {
       return;
     }
 
+    const fingerprint = JSON.stringify({
+      accountId: accId,
+      to: finalTo,
+      cc: finalCc,
+      subject: state.subject.trim(),
+      bodyHtml: cleanHtml,
+      attachments: state.attachments.map((a) => `${a.name}:${a.size}:${a.uri || ""}`),
+    });
+
+    if (
+      isAutoSave &&
+      lastSavedFingerprintRef.current !== null &&
+      fingerprint === lastSavedFingerprintRef.current
+    ) {
+      return;
+    }
+
+    if (isSavingDraftRef.current) {
+      if (isAutoSave) {
+        queuedAutoSaveRef.current = true;
+      }
+      return;
+    }
+
+    isSavingDraftRef.current = true;
+
     try {
       setDraftStatus("saving");
-      const encodedAttachments = await getEncodedAttachments();
-      const cleanHtml = cleanRedundantListMarkers(editorHtml);
+      const encodedAttachments = await getEncodedAttachmentsFromList(state.attachments);
+      if (isFinalizedRef.current) return;
+
       const res = await api.messages.draft.save({
-        draftId: draftId || undefined,
+        draftId: draftIdRef.current || undefined,
         accountId: accId,
         to: finalTo,
         cc: finalCc.length > 0 ? finalCc : undefined,
-        subject: subject.trim(),
-        bodyText: htmlToPlainText(cleanHtml),
+        subject: state.subject.trim(),
+        bodyText: plain,
         bodyHtml: cleanHtml,
         inReplyTo: params.inReplyTo,
         threadId: params.threadId,
         attachments: encodedAttachments,
       });
 
+      if (isFinalizedRef.current) return;
+
       if (res.draft?.id) {
+        draftIdRef.current = res.draft.id;
         setDraftId(res.draft.id);
       }
+      lastSavedFingerprintRef.current = fingerprint;
       setDraftStatus("saved");
       setLastSavedTime(new Date());
 
@@ -980,16 +1118,27 @@ export default function ComposeScreen() {
         }
       }
     } catch (err: any) {
-      console.warn("Save draft error:", err);
-      setDraftStatus("error");
-      if (!isAutoSave) {
-        Alert.alert("Draft Error", err.message || "Failed to save draft.");
+      if (!isFinalizedRef.current) {
+        console.warn("Save draft error:", err);
+        setDraftStatus("error");
+        if (!isAutoSave) {
+          Alert.alert("Draft Error", err.message || "Failed to save draft.");
+        }
+      }
+    } finally {
+      isSavingDraftRef.current = false;
+      if (queuedAutoSaveRef.current && !isFinalizedRef.current) {
+        queuedAutoSaveRef.current = false;
+        handleSaveDraft(true);
+      } else {
+        queuedAutoSaveRef.current = false;
       }
     }
   };
 
   const handleDiscardDraft = () => {
-    if (draftId) {
+    const activeDraftId = draftIdRef.current || draftId;
+    if (activeDraftId) {
       Alert.alert(
         "Discard Draft",
         "Are you sure you want to discard this draft? It will be deleted permanently.",
@@ -999,23 +1148,35 @@ export default function ComposeScreen() {
             text: "Discard",
             style: "destructive",
             onPress: async () => {
+              isFinalizedRef.current = true;
+              if (draftSaveTimeoutRef.current) {
+                clearTimeout(draftSaveTimeoutRef.current);
+                draftSaveTimeoutRef.current = null;
+              }
               try {
-                await api.messages.draft.delete(draftId);
+                await api.messages.draft.delete(activeDraftId);
               } catch (err: any) {
                 console.warn("Failed to delete draft:", err);
               }
+              draftIdRef.current = null;
+              setDraftId(null);
               router.back();
             },
           },
         ],
       );
     } else {
+      isFinalizedRef.current = true;
+      if (draftSaveTimeoutRef.current) {
+        clearTimeout(draftSaveTimeoutRef.current);
+        draftSaveTimeoutRef.current = null;
+      }
       router.back();
     }
   };
 
   useEffect(() => {
-    if (isScheduledEdit) return;
+    if (isScheduledEdit || sending || isFinalizedRef.current) return;
 
     const finalTo = getCleanRecipients(toChips, toInput);
     const finalCc = getCleanRecipients(ccChips, ccInput);
@@ -1034,18 +1195,26 @@ export default function ComposeScreen() {
     }
 
     draftSaveTimeoutRef.current = setTimeout(() => {
+      draftSaveTimeoutRef.current = null;
       handleSaveDraft(true);
     }, 2500);
 
     return () => {
       if (draftSaveTimeoutRef.current) {
         clearTimeout(draftSaveTimeoutRef.current);
+        draftSaveTimeoutRef.current = null;
       }
     };
-  }, [toChips, toInput, ccChips, ccInput, subject, editorHtml, attachments, isScheduledEdit, selectedAccountId]);
+  }, [toChips, toInput, ccChips, ccInput, subject, editorHtml, attachments, isScheduledEdit, sending, selectedAccountId]);
 
   const handleSend = async () => {
     if (!validateEmailFields()) return;
+
+    if (draftSaveTimeoutRef.current) {
+      clearTimeout(draftSaveTimeoutRef.current);
+      draftSaveTimeoutRef.current = null;
+    }
+    isFinalizedRef.current = true;
 
     try {
       setSending(true);
@@ -1053,6 +1222,7 @@ export default function ComposeScreen() {
       const finalTo = getCleanRecipients(toChips, toInput);
       const finalCc = getCleanRecipients(ccChips, ccInput);
       const cleanHtml = cleanRedundantListMarkers(editorHtml);
+      const activeDraftId = draftIdRef.current || draftId;
 
       await api.messages.send({
         accountId: selectedAccountId,
@@ -1064,10 +1234,12 @@ export default function ComposeScreen() {
         inReplyTo: params.inReplyTo,
         references: params.references,
         threadId: params.threadId,
-        draftId: draftId || undefined,
+        draftId: activeDraftId || undefined,
         attachments: encodedAttachments,
       });
 
+      draftIdRef.current = null;
+      setDraftId(null);
       addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
 
       if (Platform.OS === "web") {
@@ -1079,6 +1251,7 @@ export default function ComposeScreen() {
         ]);
       }
     } catch (err: any) {
+      isFinalizedRef.current = false;
       console.error("Send error:", err);
       Alert.alert(
         "Send Failed",
@@ -1141,12 +1314,19 @@ export default function ComposeScreen() {
       return;
     }
 
+    if (draftSaveTimeoutRef.current) {
+      clearTimeout(draftSaveTimeoutRef.current);
+      draftSaveTimeoutRef.current = null;
+    }
+    isFinalizedRef.current = true;
+
     try {
       setSending(true);
       const encodedAttachments = await getEncodedAttachments();
       const scheduledAtISO = finalTargetDate.toISOString();
       const finalTo = getCleanRecipients(toChips, toInput);
       const finalCc = getCleanRecipients(ccChips, ccInput);
+      const activeDraftId = draftIdRef.current || draftId;
 
       const formattedTime = new Intl.DateTimeFormat("en-US", {
         timeZone: scheduleTimezone,
@@ -1169,10 +1349,12 @@ export default function ComposeScreen() {
           bodyHtml: cleanHtml,
           scheduledAt: scheduledAtISO,
           timezone: scheduleTimezone,
-          draftId: draftId || undefined,
+          draftId: activeDraftId || undefined,
           attachments: encodedAttachments,
         });
 
+        draftIdRef.current = null;
+        setDraftId(null);
         addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
 
         setScheduleModalVisible(false);
@@ -1194,10 +1376,12 @@ export default function ComposeScreen() {
           threadId: params.threadId,
           scheduledAt: scheduledAtISO,
           timezone: scheduleTimezone,
-          draftId: draftId || undefined,
+          draftId: activeDraftId || undefined,
           attachments: encodedAttachments,
         });
 
+        draftIdRef.current = null;
+        setDraftId(null);
         addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
 
         setScheduleModalVisible(false);
@@ -1208,6 +1392,7 @@ export default function ComposeScreen() {
         );
       }
     } catch (err: any) {
+      isFinalizedRef.current = false;
       console.error("Schedule error:", err);
       Alert.alert(
         "Schedule Failed",
