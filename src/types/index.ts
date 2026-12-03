@@ -10,6 +10,8 @@ export interface MailAccount {
   id: string;
   label: string;
   emailAddress: string;
+  syncActive?: boolean;
+  calendarSyncActive?: boolean;
   syncStatus?: string | null;
   lastSyncAt?: string | null;
   folders?: Folder[];

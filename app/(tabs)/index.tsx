@@ -13,7 +13,7 @@ import {
   Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useRouter, useFocusEffect } from "expo-router";
 import {
   Search,
   Filter,
@@ -114,14 +114,20 @@ export default function InboxScreen() {
     }
   }, [isAuthenticated]);
 
-  const loadAccounts = async () => {
+  const loadAccounts = useCallback(async () => {
     try {
       const res = await api.accounts.list();
-      setAccounts(res.accounts || []);
+      const activeAccounts = (res.accounts || []).filter(
+        (a) => a.syncActive !== false,
+      );
+      setAccounts(activeAccounts);
+      setSelectedAccountId((prev) =>
+        prev && !activeAccounts.some((a) => a.id === prev) ? null : prev,
+      );
     } catch (err) {
       console.warn("Failed to load accounts:", err);
     }
-  };
+  }, []);
 
   // Fetch messages whenever filters change
   const fetchMessages = useCallback(
@@ -190,11 +196,25 @@ export default function InboxScreen() {
     [selectedView, selectedAccountId, unreadOnly, debouncedQuery],
   );
 
+  const hasMountedInboxRef = useRef(false);
+
   useEffect(() => {
     if (isAuthenticated) {
       fetchMessages(1);
     }
   }, [fetchMessages, isAuthenticated]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!isAuthenticated) return;
+      if (!hasMountedInboxRef.current) {
+        hasMountedInboxRef.current = true;
+        return;
+      }
+      loadAccounts();
+      fetchMessages(1, true);
+    }, [isAuthenticated, loadAccounts, fetchMessages]),
+  );
 
   const handleRefresh = async () => {
     setRefreshing(true);

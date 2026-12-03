@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   format,
@@ -83,8 +84,16 @@ export default function CalendarScreen() {
           calendarId: selectedCalendarId || undefined,
         });
 
-        setCalendars(res.calendars || []);
+        const incomingCalendars = res.calendars || [];
+        setCalendars(incomingCalendars);
         setEvents(res.events || []);
+
+        if (
+          selectedCalendarId &&
+          !incomingCalendars.some((c) => c.id === selectedCalendarId)
+        ) {
+          setSelectedCalendarId(null);
+        }
       } catch (err: any) {
         console.error("Calendar fetch error:", err);
         setError(err.message || "Failed to load calendar events");
@@ -96,14 +105,32 @@ export default function CalendarScreen() {
     [selectedCalendarId],
   );
 
+  const hasMountedCalendarRef = useRef(false);
+
   useEffect(() => {
     if (isAuthenticated) {
       fetchCalendarData();
     }
   }, [fetchCalendarData, isAuthenticated]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!isAuthenticated) return;
+      if (!hasMountedCalendarRef.current) {
+        hasMountedCalendarRef.current = true;
+        return;
+      }
+      fetchCalendarData(true);
+    }, [fetchCalendarData, isAuthenticated]),
+  );
+
   const handleRefresh = async () => {
     setRefreshing(true);
+    try {
+      await api.sync.trigger({ calendarOnly: true });
+    } catch (err) {
+      console.warn("Calendar sync trigger warning:", err);
+    }
     await fetchCalendarData(true);
   };
 

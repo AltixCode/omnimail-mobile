@@ -33,9 +33,9 @@ export class ApiError extends Error {
 
 async function request<T>(
   path: string,
-  options: RequestInit & { serverUrlOverride?: string } = {},
+  options: RequestInit & { serverUrlOverride?: string; timeoutMs?: number } = {},
 ): Promise<T> {
-  const { serverUrlOverride, ...fetchOptions } = options;
+  const { serverUrlOverride, timeoutMs = 15000, ...fetchOptions } = options;
   const baseUrl = serverUrlOverride || (await getServerUrl());
   const token = await getAuthToken();
 
@@ -57,7 +57,7 @@ async function request<T>(
   let response: Response;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     response = await fetch(url, {
       ...fetchOptions,
@@ -466,6 +466,23 @@ export const api = {
       });
     },
 
+    async update(
+      id: string,
+      data: {
+        syncActive?: boolean;
+        calendarSyncActive?: boolean;
+        [key: string]: any;
+      },
+    ): Promise<{ success: boolean; account: MailAccount }> {
+      return await request<{ success: boolean; account: MailAccount }>(
+        `/api/accounts/${id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(data),
+        },
+      );
+    },
+
     async delete(id: string): Promise<{ success: boolean }> {
       return await request<{ success: boolean }>(`/api/accounts/${id}`, {
         method: "DELETE",
@@ -501,6 +518,7 @@ export const api = {
       return await request<{ success: boolean }>("/api/sync", {
         method: "POST",
         body: JSON.stringify(body),
+        timeoutMs: 30000,
       });
     },
   },

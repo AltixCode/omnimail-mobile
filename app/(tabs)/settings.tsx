@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Notifications from "expo-notifications";
 import {
@@ -39,6 +40,7 @@ import {
   FileJson,
   Trash2,
   AlertTriangle,
+  Calendar as CalendarIcon,
 } from "lucide-react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
@@ -66,6 +68,7 @@ export default function SettingsScreen() {
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
+  const [togglingAccountId, setTogglingAccountId] = useState<string | null>(null);
 
   // Push Notifications state
   const [pushEnabled, setPushEnabled] = useState(false);
@@ -275,6 +278,31 @@ export default function SettingsScreen() {
       console.warn("Failed to load accounts in settings:", err);
     } finally {
       setLoadingAccounts(false);
+    }
+  };
+
+  useFocusEffect(
+    useCallback(() => {
+      loadAccounts();
+    }, []),
+  );
+
+  const handleToggleAccountSetting = async (
+    acc: MailAccount,
+    patch: { syncActive?: boolean; calendarSyncActive?: boolean },
+  ) => {
+    const previous = accounts;
+    setTogglingAccountId(acc.id);
+    setAccounts((prev) =>
+      prev.map((item) => (item.id === acc.id ? { ...item, ...patch } : item)),
+    );
+    try {
+      await api.accounts.update(acc.id, patch);
+    } catch (err: any) {
+      setAccounts(previous);
+      Alert.alert("Error", err.message || "Failed to update account setting");
+    } finally {
+      setTogglingAccountId(null);
     }
   };
 
@@ -613,46 +641,160 @@ export default function SettingsScreen() {
               />
             </View>
           ) : (
-            accounts.map((acc, index) => (
-              <View
-                key={acc.id}
-                style={[
-                  styles.accountRow,
-                  index > 0 && {
-                    borderTopColor: colors.borderSubtle,
-                    borderTopWidth: 1,
-                  },
-                ]}
-              >
-                <Mail
-                  size={18}
-                  color={colors.primary}
-                  style={{ marginRight: 10 }}
-                />
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={[styles.accountLabel, { color: colors.textPrimary }]}
-                  >
-                    {acc.label}
-                  </Text>
-                  <Text
+            accounts.map((acc, index) => {
+              const isAccountActive = acc.syncActive !== false;
+              const isCalendarActive = acc.calendarSyncActive !== false;
+              const isToggling = togglingAccountId === acc.id;
+
+              return (
+                <View
+                  key={acc.id}
+                  style={[
+                    styles.accountCard,
+                    !isAccountActive && styles.accountCardDisabled,
+                    index > 0 && {
+                      borderTopColor: colors.borderSubtle,
+                      borderTopWidth: 1,
+                    },
+                  ]}
+                >
+                  <View style={styles.accountRow}>
+                    <Mail
+                      size={18}
+                      color={isAccountActive ? colors.primary : colors.textMuted}
+                      style={{ marginRight: 10 }}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[styles.accountLabel, { color: colors.textPrimary }]}
+                      >
+                        {acc.label}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.accountEmail,
+                          { color: colors.textSecondary },
+                        ]}
+                      >
+                        {acc.emailAddress}
+                      </Text>
+                    </View>
+                    <View style={styles.syncStatusBadge}>
+                      <Text
+                        style={[
+                          styles.syncStatusText,
+                          {
+                            color: !isAccountActive
+                              ? colors.textMuted
+                              : acc.syncStatus === "syncing"
+                                ? colors.primary
+                                : colors.success,
+                          },
+                        ]}
+                      >
+                        {!isAccountActive
+                          ? "Disabled"
+                          : acc.syncStatus === "syncing"
+                            ? "Syncing..."
+                            : "Active"}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
                     style={[
-                      styles.accountEmail,
-                      { color: colors.textSecondary },
+                      styles.accountToggleList,
+                      { borderTopColor: colors.borderSubtle },
                     ]}
                   >
-                    {acc.emailAddress}
-                  </Text>
+                    <View style={styles.accountToggleRow}>
+                      <View style={styles.accountToggleLabelWrap}>
+                        <Text
+                          style={[
+                            styles.accountToggleTitle,
+                            { color: colors.textPrimary },
+                          ]}
+                        >
+                          Account Enabled
+                        </Text>
+                        <Text
+                          style={[
+                            styles.accountToggleHint,
+                            { color: colors.textMuted },
+                          ]}
+                        >
+                          Fetch emails and calendar for this account
+                        </Text>
+                      </View>
+                      <Switch
+                        value={isAccountActive}
+                        disabled={isToggling}
+                        onValueChange={(val) =>
+                          handleToggleAccountSetting(acc, { syncActive: val })
+                        }
+                        trackColor={{
+                          false: colors.textMuted,
+                          true: colors.primary,
+                        }}
+                        thumbColor="#FFFFFF"
+                        ios_backgroundColor={colors.surface}
+                      />
+                    </View>
+
+                    <View
+                      style={[
+                        styles.accountToggleRow,
+                        !isAccountActive && { opacity: 0.5 },
+                      ]}
+                    >
+                      <View style={styles.accountToggleLabelWrap}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                          <CalendarIcon
+                            size={13}
+                            color={
+                              isAccountActive && isCalendarActive
+                                ? colors.success
+                                : colors.textMuted
+                            }
+                          />
+                          <Text
+                            style={[
+                              styles.accountToggleTitle,
+                              { color: colors.textPrimary },
+                            ]}
+                          >
+                            Calendar Sync
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.accountToggleHint,
+                            { color: colors.textMuted },
+                          ]}
+                        >
+                          Include calendar events from this account
+                        </Text>
+                      </View>
+                      <Switch
+                        value={isCalendarActive}
+                        disabled={isToggling || !isAccountActive}
+                        onValueChange={(val) =>
+                          handleToggleAccountSetting(acc, {
+                            calendarSyncActive: val,
+                          })
+                        }
+                        trackColor={{
+                          false: colors.textMuted,
+                          true: colors.success,
+                        }}
+                        thumbColor="#FFFFFF"
+                        ios_backgroundColor={colors.surface}
+                      />
+                    </View>
+                  </View>
                 </View>
-                <View style={styles.syncStatusBadge}>
-                  <Text
-                    style={[styles.syncStatusText, { color: colors.textMuted }]}
-                  >
-                    {acc.syncStatus === "syncing" ? "Syncing..." : "Active"}
-                  </Text>
-                </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
 
@@ -1415,10 +1557,39 @@ const styles = StyleSheet.create({
   emptyAccountText: {
     fontSize: Typography.sizes.xs,
   },
+  accountCard: {
+    paddingVertical: 10,
+  },
+  accountCardDisabled: {
+    opacity: 0.72,
+  },
   accountRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
+  },
+  accountToggleList: {
+    marginTop: 10,
+    paddingTop: 8,
+    paddingLeft: 28,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  accountToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  accountToggleLabelWrap: {
+    flex: 1,
+  },
+  accountToggleTitle: {
+    fontSize: Typography.sizes.xs,
+    fontWeight: Typography.weights.semibold,
+  },
+  accountToggleHint: {
+    fontSize: 11,
+    marginTop: 1,
   },
   accountLabel: {
     fontSize: Typography.sizes.sm,

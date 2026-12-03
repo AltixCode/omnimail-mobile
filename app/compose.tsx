@@ -665,9 +665,12 @@ export default function ComposeScreen() {
   const loadAccounts = async () => {
     try {
       const res = await api.accounts.list();
-      setAccounts(res.accounts || []);
-      if (!selectedAccountId && res.accounts.length > 0) {
-        setSelectedAccountId(res.accounts[0].id);
+      const activeAccounts = (res.accounts || []).filter(
+        (a) => a.syncActive !== false,
+      );
+      setAccounts(activeAccounts);
+      if (!selectedAccountId && activeAccounts.length > 0) {
+        setSelectedAccountId(activeAccounts[0].id);
       }
     } catch (err) {
       console.warn("Failed to load accounts for composer:", err);
