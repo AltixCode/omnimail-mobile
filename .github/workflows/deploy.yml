@@ -207,7 +207,8 @@ jobs:
                      true; } \
                 && security set-key-partition-list -S apple-tool:,apple:,codesign: \
                      -s -k "$SIGNING_KEYCHAIN_PW" "$SIGNING_KEYCHAIN" >/dev/null \
-                && security list-keychains -d user -s "$SIGNING_KEYCHAIN"
+                && security list-keychains -d user -s "$SIGNING_KEYCHAIN" \
+                && security default-keychain -d user -s "$SIGNING_KEYCHAIN"
               then
                 echo "SIGNING_KEYCHAIN=$SIGNING_KEYCHAIN" >> "$GITHUB_ENV"
                 P12_SIGNING_OK=1
@@ -235,6 +236,11 @@ jobs:
             fi
           fi
 
+          KEYCHAIN_ARG=()
+          if [ "$P12_SIGNING_OK" = "1" ] && [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+            KEYCHAIN_ARG=("OTHER_CODE_SIGN_FLAGS=--keychain $SIGNING_KEYCHAIN" "CODE_SIGN_KEYCHAIN=$SIGNING_KEYCHAIN")
+          fi
+
           AUTH_KEY="$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
           printf '%s' "$APP_STORE_CONNECT_API_KEY_CONTENT" > "$AUTH_KEY"
           chmod 600 "$AUTH_KEY"
@@ -253,7 +259,8 @@ jobs:
               -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_KEY_ISSUER" \
               CODE_SIGN_STYLE=Automatic \
               COMPILER_INDEX_STORE_ENABLE=NO \
-              DEVELOPMENT_TEAM="8Q8Y559285"
+              DEVELOPMENT_TEAM="8Q8Y559285" \
+              "${KEYCHAIN_ARG[@]}"
           else
             echo "Archiving with local signing..."
             xcodebuild archive \
@@ -265,7 +272,8 @@ jobs:
               -derivedDataPath "build/DerivedData" \
               CODE_SIGN_STYLE=Automatic \
               COMPILER_INDEX_STORE_ENABLE=NO \
-              DEVELOPMENT_TEAM="8Q8Y559285"
+              DEVELOPMENT_TEAM="8Q8Y559285" \
+              "${KEYCHAIN_ARG[@]}"
           fi
 
           cat << 'PLIST_EOF' > build/exportOptions.plist
@@ -393,6 +401,7 @@ jobs:
           if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
             security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
             security list-keychains -d user -s login.keychain-db 2>/dev/null || true
+            security default-keychain -d user -s login.keychain-db 2>/dev/null || true
           fi
 
   build-android:
