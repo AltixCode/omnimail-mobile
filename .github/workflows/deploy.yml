@@ -207,8 +207,7 @@ jobs:
                      true; } \
                 && security set-key-partition-list -S apple-tool:,apple:,codesign: \
                      -s -k "$SIGNING_KEYCHAIN_PW" "$SIGNING_KEYCHAIN" >/dev/null \
-                && security list-keychains -d user -s "$SIGNING_KEYCHAIN" \
-                && security default-keychain -d user -s "$SIGNING_KEYCHAIN"
+                && security list-keychains -d user -s "$SIGNING_KEYCHAIN"
               then
                 echo "SIGNING_KEYCHAIN=$SIGNING_KEYCHAIN" >> "$GITHUB_ENV"
                 P12_SIGNING_OK=1
@@ -236,16 +235,30 @@ jobs:
             fi
           fi
 
-          KEYCHAIN_ARG=()
-          if [ "$P12_SIGNING_OK" = "1" ] && [ -n "${SIGNING_KEYCHAIN:-}" ]; then
-            KEYCHAIN_ARG=("OTHER_CODE_SIGN_FLAGS=--keychain $SIGNING_KEYCHAIN" "CODE_SIGN_KEYCHAIN=$SIGNING_KEYCHAIN")
-          fi
-
+          # Two signing setups, because the two minis behind the ios-signing
+          # label need different ones and a job cannot choose its host.
+          #  1. Plain automatic signing: what built every TestFlight build up to
+          #     56 on Sarah-mac-mini. There the identity Xcode picks ("Apple
+          #     Development: Created via API") is not in the ephemeral keychain,
+          #     so pinning codesign to that keychain fails with "no identity
+          #     found" (runs 108-109, 2026-12-08).
+          #  2. Codesign pinned to the ephemeral keychain: tried only when 1
+          #     fails, for Atas-Mac-Mini, whose login-keychain identity cannot
+          #     be used from the runner ("unable to build chain to self-signed
+          #     root", run 105).
           AUTH_KEY="$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
           printf '%s' "$APP_STORE_CONNECT_API_KEY_CONTENT" > "$AUTH_KEY"
           chmod 600 "$AUTH_KEY"
-          if [ -f "$AUTH_KEY" ]; then
-            echo "Archiving with App Store Connect API Key..."
+          AUTH_ARGS=()
+          if [ -s "$AUTH_KEY" ]; then
+            AUTH_ARGS=(-allowProvisioningUpdates
+              -authenticationKeyPath "$AUTH_KEY"
+              -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID"
+              -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_KEY_ISSUER")
+          fi
+
+          archive() {
+            rm -rf "build/${SCHEME}.xcarchive"
             xcodebuild archive \
               -workspace "ios/${SCHEME}.xcworkspace" \
               -scheme "$SCHEME" \
@@ -253,27 +266,22 @@ jobs:
               -destination "generic/platform=iOS" \
               -archivePath "build/${SCHEME}.xcarchive" \
               -derivedDataPath "build/DerivedData" \
-              -allowProvisioningUpdates \
-              -authenticationKeyPath "$AUTH_KEY" \
-              -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID" \
-              -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_KEY_ISSUER" \
+              "${AUTH_ARGS[@]}" \
               CODE_SIGN_STYLE=Automatic \
               COMPILER_INDEX_STORE_ENABLE=NO \
               DEVELOPMENT_TEAM="8Q8Y559285" \
-              "${KEYCHAIN_ARG[@]}"
-          else
-            echo "Archiving with local signing..."
-            xcodebuild archive \
-              -workspace "ios/${SCHEME}.xcworkspace" \
-              -scheme "$SCHEME" \
-              -configuration Release \
-              -destination "generic/platform=iOS" \
-              -archivePath "build/${SCHEME}.xcarchive" \
-              -derivedDataPath "build/DerivedData" \
-              CODE_SIGN_STYLE=Automatic \
-              COMPILER_INDEX_STORE_ENABLE=NO \
-              DEVELOPMENT_TEAM="8Q8Y559285" \
-              "${KEYCHAIN_ARG[@]}"
+              "$@"
+          }
+
+          echo "Archiving (automatic signing, ${#AUTH_ARGS[@]} auth args)..."
+          if ! archive; then
+            if [ "$P12_SIGNING_OK" = "1" ] && [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+              echo "::warning::archive failed; retrying with codesign pinned to the ephemeral keychain"
+              security default-keychain -d user -s "$SIGNING_KEYCHAIN"
+              archive "OTHER_CODE_SIGN_FLAGS=--keychain $SIGNING_KEYCHAIN" "CODE_SIGN_KEYCHAIN=$SIGNING_KEYCHAIN"
+            else
+              exit 1
+            fi
           fi
 
           cat << 'PLIST_EOF' > build/exportOptions.plist
