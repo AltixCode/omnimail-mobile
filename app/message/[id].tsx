@@ -45,6 +45,7 @@ import { MoveFolderModal } from "../../src/components/MoveFolderModal";
 import { useTheme } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
 import { api } from "../../src/services/api";
+import { runAction } from "../../src/services/feedback";
 import { getServerUrl, getAuthToken } from "../../src/services/storage";
 import { resolveReplyRecipients } from "../../src/services/reply";
 import { translateEmailMessage } from "../../src/services/translate";
@@ -247,26 +248,53 @@ export default function MessageDetailScreen() {
     }
   };
 
+  /**
+   * Runs a server action with toast feedback (auto-retry, Retry button) and
+   * leaves the screen when it worked, now or after a later Retry.
+   */
+  const doAndGoBack = async <T,>(label: string, success: string, run: () => Promise<T>) => {
+    if (!message) return;
+    try {
+      setActionLoading(true);
+      const ok = await runAction({
+        label,
+        success,
+        accountId: message.accountId,
+        run,
+        onRetrySuccess: () => router.back(),
+      });
+      if (ok !== undefined) router.back();
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleToggleStar = async () => {
     if (!message) return;
     const newStarred = !message.isStarred;
-    setMessage({ ...message, isStarred: newStarred });
-    try {
-      await api.messages.update(message.id, { isStarred: newStarred });
-    } catch {
-      setMessage({ ...message, isStarred: !newStarred });
-    }
+    setMessage((m) => (m ? { ...m, isStarred: newStarred } : m));
+    await runAction({
+      label: newStarred ? "Star" : "Unstar",
+      success: newStarred ? "Starred" : "Star removed",
+      accountId: message.accountId,
+      run: () => api.messages.update(message.id, { isStarred: newStarred }),
+      onFinalFailure: () => setMessage((m) => (m ? { ...m, isStarred: !newStarred } : m)),
+      onRetrySuccess: () => setMessage((m) => (m ? { ...m, isStarred: newStarred } : m)),
+    });
   };
 
   const handleToggleRead = async () => {
     if (!message) return;
     const newRead = !message.isRead;
-    setMessage({ ...message, isRead: newRead });
-    try {
-      await api.messages.update(message.id, { isRead: newRead });
-    } catch {
-      setMessage({ ...message, isRead: !newRead });
-    }
+    setMessage((m) => (m ? { ...m, isRead: newRead } : m));
+    await runAction({
+      label: newRead ? "Mark read" : "Mark unread",
+      success: newRead ? "Marked read" : "Marked unread",
+      accountId: message.accountId,
+      run: () => api.messages.update(message.id, { isRead: newRead }),
+      onFinalFailure: () => setMessage((m) => (m ? { ...m, isRead: !newRead } : m)),
+      onRetrySuccess: () => setMessage((m) => (m ? { ...m, isRead: newRead } : m)),
+    });
   };
 
   const isSpam = Boolean(
@@ -278,32 +306,15 @@ export default function MessageDetailScreen() {
   const handleToggleSpam = async () => {
     if (!message) return;
     const action = isSpam ? "inbox" : "spam";
-    const label = isSpam ? "Move to Inbox" : "Report Spam";
-    try {
-      setActionLoading(true);
-      await api.messages.batch([message.id], action);
-      router.back();
-    } catch (err: any) {
-      Alert.alert(
-        `${label} Failed`,
-        err.message || `Could not ${label.toLowerCase()}`,
-      );
-    } finally {
-      setActionLoading(false);
-    }
+    const label = isSpam ? "Move to Inbox" : "Report spam";
+    await doAndGoBack(label, isSpam ? "Moved to Inbox" : "Reported as spam", () =>
+      api.messages.batch([message.id], action),
+    );
   };
 
   const handleArchive = async () => {
     if (!message) return;
-    try {
-      setActionLoading(true);
-      await api.messages.batch([message.id], "archive");
-      router.back();
-    } catch (err: any) {
-      Alert.alert("Archive Failed", err.message || "Could not archive message");
-    } finally {
-      setActionLoading(false);
-    }
+    await doAndGoBack("Archive", "Archived", () => api.messages.batch([message.id], "archive"));
   };
 
   const handleMoveToFolder = async (
@@ -311,15 +322,7 @@ export default function MessageDetailScreen() {
     folderId?: string,
   ) => {
     if (!message) return;
-    try {
-      setActionLoading(true);
-      await api.messages.batch([message.id], action, folderId);
-      router.back();
-    } catch (err: any) {
-      Alert.alert("Move Failed", err.message || "Could not move message");
-    } finally {
-      setActionLoading(false);
-    }
+    await doAndGoBack("Move", "Moved", () => api.messages.batch([message.id], action, folderId));
   };
 
   const handleDelete = async () => {
@@ -333,18 +336,7 @@ export default function MessageDetailScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            try {
-              setActionLoading(true);
-              await api.messages.delete(message.id);
-              router.back();
-            } catch (err: any) {
-              Alert.alert(
-                "Delete Failed",
-                err.message || "Could not delete message",
-              );
-            } finally {
-              setActionLoading(false);
-            }
+            await doAndGoBack("Delete", "Moved to Trash", () => api.messages.delete(message.id));
           },
         },
       ],
@@ -430,17 +422,8 @@ export default function MessageDetailScreen() {
 
   const handleSendNow = async () => {
     if (!message) return;
-    try {
-      setActionLoading(true);
-      const cleanId = message.id.replace(/^sched_/, "");
-      await api.messages.scheduled.sendNow(cleanId);
-      Alert.alert("Sent", "Scheduled email has been sent successfully.");
-      router.back();
-    } catch (err: any) {
-      Alert.alert("Error", err.message || "Failed to send scheduled message now.");
-    } finally {
-      setActionLoading(false);
-    }
+    const cleanId = message.id.replace(/^sched_/, "");
+    await doAndGoBack("Send now", "Message sent", () => api.messages.scheduled.sendNow(cleanId));
   };
 
   const handleDeleteScheduled = async () => {

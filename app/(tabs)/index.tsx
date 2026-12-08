@@ -40,6 +40,7 @@ import {
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme } from "../../src/context/ThemeContext";
 import { api } from "../../src/services/api";
+import { runAction } from "../../src/services/feedback";
 import { addStoredContacts } from "../../src/services/storage";
 import { MessageListItem, MailAccount, Folder } from "../../src/types";
 import { SwipeableMessageRow } from "../../src/components/SwipeableMessageRow";
@@ -218,11 +219,15 @@ export default function InboxScreen() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    try {
-      await api.sync.trigger(selectedAccountId || undefined);
-    } catch (err) {
-      console.warn("Sync trigger warning:", err);
-    }
+    // Shows only failures (with Retry); a pull-to-refresh that works needs no toast.
+    await runAction({
+      label: "Sync mail",
+      success: null,
+      accountId: selectedAccountId || null,
+      retryDelaysMs: [2000],
+      run: () => api.sync.trigger(selectedAccountId || undefined),
+      onRetrySuccess: () => void fetchMessages(1, true),
+    });
     await fetchMessages(1, true);
   };
 
@@ -240,40 +245,41 @@ export default function InboxScreen() {
       prev.map((m) => (m.id === item.id ? { ...m, isStarred: newStarred } : m)),
     );
 
-    try {
-      await api.messages.update(item.id, { isStarred: newStarred });
-    } catch (err) {
-      // Revert on failure
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === item.id ? { ...m, isStarred: !newStarred } : m,
-        ),
-      );
-      Alert.alert("Error", "Could not update star status");
-    }
+    const setStar = (v: boolean) =>
+      setMessages((prev) => prev.map((m) => (m.id === item.id ? { ...m, isStarred: v } : m)));
+    await runAction({
+      label: newStarred ? "Star" : "Unstar",
+      success: newStarred ? "Starred" : "Star removed",
+      accountId: item.accountId,
+      run: () => api.messages.update(item.id, { isStarred: newStarred }),
+      onFinalFailure: () => setStar(!newStarred), // revert
+      onRetrySuccess: () => setStar(newStarred),
+    });
   };
 
   // Swipe-to-archive / swipe-to-delete on a single message
   const handleArchiveOne = async (id: string) => {
     const snapshot = messages;
     setMessages((prev) => prev.filter((m) => m.id !== id));
-    try {
-      await api.messages.batch([id], "archive");
-    } catch (err: any) {
-      setMessages(snapshot);
-      Alert.alert("Archive Failed", err.message || "Could not archive message");
-    }
+    await runAction({
+      label: "Archive",
+      success: "Archived",
+      run: () => api.messages.batch([id], "archive"),
+      onFinalFailure: () => setMessages(snapshot),
+      onRetrySuccess: () => setMessages((prev) => prev.filter((m) => m.id !== id)),
+    });
   };
 
   const handleDeleteOne = async (id: string) => {
     const snapshot = messages;
     setMessages((prev) => prev.filter((m) => m.id !== id));
-    try {
-      await api.messages.batch([id], "delete");
-    } catch (err: any) {
-      setMessages(snapshot);
-      Alert.alert("Delete Failed", err.message || "Could not delete message");
-    }
+    await runAction({
+      label: "Delete",
+      success: "Moved to Trash",
+      run: () => api.messages.batch([id], "delete"),
+      onFinalFailure: () => setMessages(snapshot),
+      onRetrySuccess: () => setMessages((prev) => prev.filter((m) => m.id !== id)),
+    });
   };
 
   // Batch selection mode
@@ -299,23 +305,26 @@ export default function InboxScreen() {
   ) => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    try {
-      setBatchLoading(true);
-      await api.messages.batch(ids, action);
+    const idSet = new Set(ids);
+    const apply = () => {
       if (action === "mark-read") {
-        setMessages((prev) =>
-          prev.map((m) => (ids.includes(m.id) ? { ...m, isRead: true } : m)),
-        );
+        setMessages((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, isRead: true } : m)));
       } else {
-        setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
+        setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
       }
       setSelectedIds(new Set());
       setSelectMode(false);
-    } catch (err: any) {
-      Alert.alert(
-        "Action Failed",
-        err.message || "Could not complete the batch action",
-      );
+    };
+    const verb = { archive: "Archive", delete: "Delete", "mark-read": "Mark read", inbox: "Move to Inbox", spam: "Report spam" }[action];
+    try {
+      setBatchLoading(true);
+      const ok = await runAction({
+        label: `${verb} ${ids.length} message${ids.length === 1 ? "" : "s"}`,
+        success: (r) => `${verb}: ${r.affectedCount ?? ids.length} done`,
+        run: () => api.messages.batch(ids, action),
+        onRetrySuccess: apply,
+      });
+      if (ok !== undefined) apply();
     } finally {
       setBatchLoading(false);
     }
@@ -326,16 +335,23 @@ export default function InboxScreen() {
     folderId?: string,
   ) => {
     if (targetMessageIdsForMove.length === 0) return;
-    try {
-      setBatchLoading(true);
-      await api.messages.batch(targetMessageIdsForMove, action, folderId);
-      const setIds = new Set(targetMessageIdsForMove);
+    const moveIds = [...targetMessageIdsForMove];
+    const setIds = new Set(moveIds);
+    const apply = () => {
       setMessages((prev) => prev.filter((m) => !setIds.has(m.id)));
       setSelectedIds(new Set());
       setSelectMode(false);
       loadAccounts();
-    } catch (err: any) {
-      Alert.alert("Move Failed", err.message || "Could not move messages");
+    };
+    try {
+      setBatchLoading(true);
+      const ok = await runAction({
+        label: `Move ${moveIds.length} message${moveIds.length === 1 ? "" : "s"}`,
+        success: "Moved",
+        run: () => api.messages.batch(moveIds, action, folderId),
+        onRetrySuccess: apply,
+      });
+      if (ok !== undefined) apply();
     } finally {
       setBatchLoading(false);
       setTargetMessageIdsForMove([]);
@@ -358,13 +374,20 @@ export default function InboxScreen() {
           ? {
               text: "Not Spam (Move to Inbox)",
               onPress: async () => {
-                try {
-                  setBatchLoading(true);
-                  await api.messages.batch([item.id], "inbox");
+                const apply = () => {
                   setMessages((prev) => prev.filter((m) => m.id !== item.id));
                   loadAccounts();
-                } catch (err: any) {
-                  Alert.alert("Error", err.message || "Failed to mark not spam");
+                };
+                try {
+                  setBatchLoading(true);
+                  const ok = await runAction({
+                    label: "Not spam",
+                    success: "Moved to Inbox",
+                    accountId: item.accountId,
+                    run: () => api.messages.batch([item.id], "inbox"),
+                    onRetrySuccess: apply,
+                  });
+                  if (ok !== undefined) apply();
                 } finally {
                   setBatchLoading(false);
                 }
@@ -373,13 +396,20 @@ export default function InboxScreen() {
           : {
               text: "Report Spam",
               onPress: async () => {
-                try {
-                  setBatchLoading(true);
-                  await api.messages.batch([item.id], "spam");
+                const apply = () => {
                   setMessages((prev) => prev.filter((m) => m.id !== item.id));
                   loadAccounts();
-                } catch (err: any) {
-                  Alert.alert("Error", err.message || "Failed to report spam");
+                };
+                try {
+                  setBatchLoading(true);
+                  const ok = await runAction({
+                    label: "Report spam",
+                    success: "Reported as spam",
+                    accountId: item.accountId,
+                    run: () => api.messages.batch([item.id], "spam"),
+                    onRetrySuccess: apply,
+                  });
+                  if (ok !== undefined) apply();
                 } finally {
                   setBatchLoading(false);
                 }
@@ -388,14 +418,16 @@ export default function InboxScreen() {
         {
           text: item.isRead ? "Mark as Unread" : "Mark as Read",
           onPress: async () => {
-            try {
-              await api.messages.update(item.id, { isRead: !item.isRead });
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === item.id ? { ...m, isRead: !item.isRead } : m,
-                ),
-              );
-            } catch {}
+            const apply = () =>
+              setMessages((prev) => prev.map((m) => (m.id === item.id ? { ...m, isRead: !item.isRead } : m)));
+            const ok = await runAction({
+              label: item.isRead ? "Mark unread" : "Mark read",
+              success: item.isRead ? "Marked unread" : "Marked read",
+              accountId: item.accountId,
+              run: () => api.messages.update(item.id, { isRead: !item.isRead }),
+              onRetrySuccess: apply,
+            });
+            if (ok !== undefined) apply();
           },
         },
         {

@@ -41,6 +41,8 @@ import {
 } from "lucide-react-native";
 import { useTheme } from "../src/context/ThemeContext";
 import { api } from "../src/services/api";
+import { sendWithFeedback } from "../src/services/sendFeedback";
+import { toast, runAction, newClientSendId } from "../src/services/feedback";
 import { MailAccount, ContactEntry } from "../src/types";
 import {
   getStoredContacts,
@@ -180,6 +182,8 @@ export default function ComposeScreen() {
   const [lastSavedTime, setLastSavedTime] = useState<Date | null>(null);
   const draftSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const draftIdRef = useRef<string | null>(params.draftId || null);
+  // One idempotency key per message being composed: retries never send twice.
+  const clientSendIdRef = useRef<string>(newClientSendId());
   const isSavingDraftRef = useRef<boolean>(false);
   const queuedAutoSaveRef = useRef<boolean>(false);
   const isFinalizedRef = useRef<boolean>(false);
@@ -1227,40 +1231,44 @@ export default function ComposeScreen() {
       const cleanHtml = cleanRedundantListMarkers(editorHtml);
       const activeDraftId = draftIdRef.current || draftId;
 
-      await api.messages.send({
-        accountId: selectedAccountId,
-        to: finalTo,
-        cc: finalCc.length > 0 ? finalCc : undefined,
-        subject: subject.trim(),
-        bodyText: htmlToPlainText(cleanHtml),
-        bodyHtml: cleanHtml,
-        inReplyTo: params.inReplyTo,
-        references: params.references,
-        threadId: params.threadId,
-        draftId: activeDraftId || undefined,
-        attachments: encodedAttachments,
-      });
-
-      draftIdRef.current = null;
-      setDraftId(null);
-      addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
-
-      if (Platform.OS === "web") {
-        window.alert("Your email has been sent successfully.");
+      const finish = () => {
+        draftIdRef.current = null;
+        setDraftId(null);
+        addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
         router.back();
-      } else {
-        Alert.alert("Sent", "Your email has been sent successfully.", [
-          { text: "OK", onPress: () => router.back() },
-        ]);
+      };
+
+      // Retries temporary failures itself and reports the outcome in a toast
+      // (with Retry on failure). The composer stays open, content intact,
+      // until the message is actually out.
+      const sent = await sendWithFeedback(
+        {
+          accountId: selectedAccountId,
+          to: finalTo,
+          cc: finalCc.length > 0 ? finalCc : undefined,
+          subject: subject.trim(),
+          bodyText: htmlToPlainText(cleanHtml),
+          bodyHtml: cleanHtml,
+          inReplyTo: params.inReplyTo,
+          references: params.references,
+          threadId: params.threadId,
+          draftId: activeDraftId || undefined,
+          attachments: encodedAttachments,
+        },
+        { clientSendId: clientSendIdRef.current, onRetrySuccess: finish },
+      );
+
+      if (!sent) {
+        isFinalizedRef.current = false;
+        return;
       }
+      finish();
     } catch (err: any) {
+      // Only local problems land here (e.g. reading an attachment failed);
+      // network and server failures are handled by the toast above.
       isFinalizedRef.current = false;
       console.error("Send error:", err);
-      Alert.alert(
-        "Send Failed",
-        err.message ||
-          "Failed to dispatch email. Please check your credentials.",
-      );
+      toast.error("Send message failed", { description: err?.message || "Could not prepare the message." });
     } finally {
       setSending(false);
     }
@@ -1361,46 +1369,48 @@ export default function ComposeScreen() {
         addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
 
         setScheduleModalVisible(false);
-        Alert.alert(
-          "Schedule Updated",
-          `Your email will be sent on ${formattedTime} (${scheduleTimezone}).`,
-          [{ text: "OK", onPress: () => router.back() }],
-        );
+        toast.success("Schedule updated", { description: `Sends ${formattedTime} (${scheduleTimezone})` });
+        router.back();
       } else {
-        await api.messages.send({
-          accountId: selectedAccountId,
-          to: finalTo,
-          cc: finalCc.length > 0 ? finalCc : undefined,
-          subject: subject.trim(),
-          bodyText: htmlToPlainText(cleanHtml),
-          bodyHtml: cleanHtml,
-          inReplyTo: params.inReplyTo,
-          references: params.references,
-          threadId: params.threadId,
-          scheduledAt: scheduledAtISO,
-          timezone: scheduleTimezone,
-          draftId: activeDraftId || undefined,
-          attachments: encodedAttachments,
-        });
-
-        draftIdRef.current = null;
-        setDraftId(null);
-        addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
-
-        setScheduleModalVisible(false);
-        Alert.alert(
-          "Email Scheduled",
-          `Your email will be sent on ${formattedTime} (${scheduleTimezone}).`,
-          [{ text: "OK", onPress: () => router.back() }],
+        const finish = () => {
+          draftIdRef.current = null;
+          setDraftId(null);
+          addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
+          setScheduleModalVisible(false);
+          router.back();
+        };
+        const scheduled = await sendWithFeedback(
+          {
+            accountId: selectedAccountId,
+            to: finalTo,
+            cc: finalCc.length > 0 ? finalCc : undefined,
+            subject: subject.trim(),
+            bodyText: htmlToPlainText(cleanHtml),
+            bodyHtml: cleanHtml,
+            inReplyTo: params.inReplyTo,
+            references: params.references,
+            threadId: params.threadId,
+            scheduledAt: scheduledAtISO,
+            timezone: scheduleTimezone,
+            draftId: activeDraftId || undefined,
+            attachments: encodedAttachments,
+          },
+          { scheduled: true, clientSendId: clientSendIdRef.current, onRetrySuccess: finish },
         );
+        if (!scheduled) {
+          isFinalizedRef.current = false;
+          return;
+        }
+        toast.success("Message scheduled", { description: `Sends ${formattedTime} (${scheduleTimezone})` });
+        finish();
       }
     } catch (err: any) {
       isFinalizedRef.current = false;
       console.error("Schedule error:", err);
-      Alert.alert(
-        "Schedule Failed",
-        err.message || "Failed to schedule email.",
-      );
+      toast.error("Schedule failed", {
+        description: err?.message || "Failed to schedule email.",
+        action: { label: "Retry", onPress: () => void handleConfirmSchedule(targetDate) },
+      });
     } finally {
       setSending(false);
     }
@@ -1453,16 +1463,22 @@ export default function ComposeScreen() {
               bodyHtml: editorHtml,
               attachments: encodedAttachments,
             });
-            await api.messages.scheduled.sendNow(cleanScheduledId);
-            addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
-            Alert.alert("Sent", "Your email has been sent successfully.", [
-              { text: "OK", onPress: () => router.back() },
-            ]);
+            const finish = () => {
+              addStoredContacts([...finalTo, ...finalCc]).catch(() => {});
+              router.back();
+            };
+            const ok = await runAction({
+              label: "Send now",
+              loading: "Sending…",
+              success: "Message sent",
+              successDescription: () => "Saved to Sent",
+              accountId: selectedAccountId,
+              run: () => api.messages.scheduled.sendNow(cleanScheduledId),
+              onRetrySuccess: finish,
+            });
+            if (ok !== undefined) finish();
           } catch (err: any) {
-            Alert.alert(
-              "Send Failed",
-              err.message || "Failed to send email now.",
-            );
+            toast.error("Send now failed", { description: err?.message || "Could not save the changes first." });
           } finally {
             setSending(false);
           }
@@ -1484,15 +1500,14 @@ export default function ComposeScreen() {
           onPress: async () => {
             try {
               setSending(true);
-              await api.messages.scheduled.delete(cleanScheduledId);
-              Alert.alert("Cancelled", "Scheduled email has been cancelled.", [
-                { text: "OK", onPress: () => router.back() },
-              ]);
-            } catch (err: any) {
-              Alert.alert(
-                "Error",
-                err.message || "Failed to cancel scheduled email.",
-              );
+              const ok = await runAction({
+                label: "Cancel scheduled email",
+                success: "Scheduled email cancelled",
+                accountId: selectedAccountId,
+                run: () => api.messages.scheduled.delete(cleanScheduledId),
+                onRetrySuccess: () => router.back(),
+              });
+              if (ok !== undefined) router.back();
             } finally {
               setSending(false);
             }

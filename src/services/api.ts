@@ -18,17 +18,54 @@ import {
   DeviceRecord,
   ContactEntry,
 } from "../types";
+import { isRetryableStatus } from "./feedback";
 
 export class ApiError extends Error {
   status: number;
   data?: any;
+  /** A retry can help: offline, timeout, "already in progress", rate limit, 5xx, or the server said so. */
+  retryable: boolean;
 
   constructor(message: string, status: number = 500, data?: any) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.data = data;
+    this.retryable =
+      data && typeof data === "object" && typeof data.retryable === "boolean"
+        ? data.retryable
+        : isRetryableStatus(status);
   }
+}
+
+export interface SentCopyInfo {
+  stored: boolean;
+  serverCopy: "appended" | "provider" | "local-only";
+  folderId?: string;
+  error?: string;
+}
+
+export interface SendResult {
+  success: boolean;
+  duplicate?: boolean;
+  messageId?: string;
+  correlationId?: string;
+  scheduled?: boolean;
+  scheduledId?: string;
+  scheduledAt?: string;
+  sentCopy?: SentCopyInfo | null;
+}
+
+export interface ActivityItem {
+  id: string;
+  accountId: string | null;
+  category: string;
+  action: string;
+  status: string;
+  message: string;
+  details: unknown;
+  correlationId: string | null;
+  createdAt: string;
 }
 
 async function request<T>(
@@ -311,14 +348,20 @@ export const api = {
         contentType: string;
         size?: number;
       }>;
-    }): Promise<{ success: boolean; messageId?: string; scheduled?: boolean; scheduledId?: string }> {
-      return await request<{ success: boolean; messageId?: string; scheduled?: boolean; scheduledId?: string }>(
-        "/api/messages/send",
-        {
-          method: "POST",
-          body: JSON.stringify(data),
-        },
-      );
+      /**
+       * One id for the whole life of this message. Retries reuse it, so the
+       * server never sends twice: a repeat of a delivered send answers
+       * `duplicate: true`, one still running answers 409 (retryable).
+       */
+      clientSendId?: string;
+    }): Promise<SendResult> {
+      return await request<SendResult>("/api/messages/send", {
+        method: "POST",
+        headers: data.clientSendId ? { "Idempotency-Key": data.clientSendId } : undefined,
+        body: JSON.stringify({ ...data, origin: "mobile" }),
+        // SMTP plus saving to the server's Sent folder can take a while.
+        timeoutMs: 60000,
+      });
     },
 
     draft: {
@@ -706,6 +749,35 @@ export const api = {
           body: JSON.stringify(data),
         },
       );
+    },
+  },
+
+  logs: {
+    /** Settings → Activity: sends (each step), syncs, mailbox and account changes. */
+    async list(params: {
+      category?: string;
+      status?: string;
+      accountId?: string;
+      correlationId?: string;
+      cursor?: string;
+      limit?: number;
+    } = {}): Promise<{ items: ActivityItem[]; nextCursor: string | null }> {
+      const q = Object.entries(params)
+        .filter(([, v]) => v !== undefined && v !== "")
+        .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+        .join("&");
+      return await request<{ items: ActivityItem[]; nextCursor: string | null }>(`/api/logs${q ? `?${q}` : ""}`);
+    },
+    /** Records a failure the server may never have seen (offline, timeout). */
+    async report(entry: {
+      action: string;
+      status: "failure" | "success" | "info" | "retry";
+      message: string;
+      accountId?: string;
+      correlationId?: string;
+      details?: Record<string, unknown>;
+    }): Promise<void> {
+      await request("/api/logs", { method: "POST", body: JSON.stringify(entry), timeoutMs: 10000 });
     },
   },
 

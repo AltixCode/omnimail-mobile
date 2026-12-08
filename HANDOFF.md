@@ -725,3 +725,49 @@ Pull requests are turned off for this repository on Forgejo, so this branch is w
 - Release build on the iOS 27 simulator (`iPhone17Test`), with the production DSN, signed in against a local OmniMail backend (`web_apps/omnimail` on :3000) using a throwaway test account, `errortrack-sim@omnimail.test`, in the local `omnimail_dev` DB only:
   - **Settings > Diagnostics > Send test error report**: the event reached production. It is symbolicated to `app/(tabs)/settings.tsx:569`, then `src/services/errorTracking.ts:62`, with source context, and `user` is null (JS errors only — see the privacy notes above about native crashes).
   - **Native crash** (SIGSEGV sent to the app process): reported on the next launch as `fatal`, platform `cocoa`, mechanism `signal`, unhandled. It carries the per-install `user.id`, which was kept by owner decision. App frames read `<redacted>` because ErrorTrack has no dSYM store, so native frames stay unsymbolicated by design.
+
+## Update (2026-12-09): send confirmation, toasts with retry, activity log
+
+Paired with omnimail web commit `f1c79d2` (deployed). The server now guarantees
+every send lands in the account's Sent folder (IMAP APPEND, placeholder UID
+adopted once the server copy is seen), logs each step to `ActivityLog`, and
+honours `Idempotency-Key`. SSE only streams events for the caller's own
+accounts, and disabled accounts are excluded from sync and listings — both
+server-side, so the app gets them without changes.
+
+What changed in the app:
+
+- `src/services/feedback.ts` — toast store, `runAction` (auto-retry with
+  backoff 1.5s/4s/9s on retryable failures, then a toast with a Retry button),
+  failure reporter, `newClientSendId()`. Pure TS, unit tested.
+- `src/components/Toaster.tsx` — bottom overlay, announces to VoiceOver/TalkBack,
+  44pt Retry and dismiss targets, theme colours.
+- `src/services/sendFeedback.ts` — send/schedule wrapper. Success toast says
+  whether the copy is on the mail server's Sent folder; warns if it is only
+  local or was not stored; "already sent" on an idempotent replay.
+- `app/compose.tsx` — one `clientSendId` per composer (sent as
+  `Idempotency-Key`), so a retry never sends twice. Composer stays open on
+  failure, closes on success or on a later successful Retry.
+- Inbox list and message screen — star, read, archive, delete, move, spam,
+  batch actions, sync and send-now all go through `runAction` with optimistic
+  revert on final failure.
+- `app/activity.tsx` (Settings → Activity log) — server log with category and
+  result filters, "All steps" per send (correlation id), expandable details,
+  pagination. Client-side failures are POSTed to `/api/logs` too.
+
+Verified (2026-12-09):
+
+- `npx tsc --noEmit` clean; `npm test` 6/6 (`tests/feedback.test.ts`);
+  `npx expo export --platform ios` OK.
+- iOS Release build on iPhone 17 simulator against a local server: sent
+  "Mobile sent-folder check", toast read "Message sent · Saved to Sent on your
+  mail server"; outside the app the DB row is in `\Sent` with server UID 6 and
+  the log shows smtp started → accepted → APPEND uid 6 → shown in Sent, all
+  under the app's `clientSendId`. Activity log screen rendered those rows.
+
+UNKNOWN (not run):
+
+- Android build of this change on an emulator.
+- Failure path on device (toast with Retry after server error) — covered by
+  unit tests only.
+- Real device / TestFlight build behaviour until the CI build lands.

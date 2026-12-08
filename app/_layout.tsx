@@ -12,6 +12,25 @@ import {
   handleNotificationActionResponse,
 } from "../src/services/notifications";
 import LoginScreen from "./login";
+import { Toaster } from "../src/components/Toaster";
+import { setFailureReporter, errorMessage } from "../src/services/feedback";
+import { api, ApiError } from "../src/services/api";
+
+// Final action failures go to the server's activity log (Settings → Activity),
+// best effort: when we are offline this fails too, and that is fine.
+setFailureReporter((label, err, meta) => {
+  if (err instanceof ApiError && err.status === 401) return;
+  void api.logs
+    .report({
+      action: label.slice(0, 100),
+      status: "failure",
+      message: `${label} failed in the app: ${errorMessage(err)}`,
+      accountId: meta.accountId ?? undefined,
+      correlationId: meta.correlationId,
+      details: err instanceof ApiError ? { status: err.status, retryable: err.retryable } : undefined,
+    })
+    .catch(() => {});
+});
 
 function RootNavigation() {
   const { isAuthenticated, isLoading } = useAuth();
@@ -76,6 +95,13 @@ function RootNavigation() {
           }}
         />
         <Stack.Screen
+          name="activity"
+          options={{
+            headerShown: false,
+            presentation: "card",
+          }}
+        />
+        <Stack.Screen
           name="compose"
           options={{
             headerShown: false,
@@ -92,6 +118,7 @@ function RootLayout() {
     <ThemeProvider>
       <AuthProvider>
         <RootNavigation />
+        <Toaster />
       </AuthProvider>
     </ThemeProvider>
   );

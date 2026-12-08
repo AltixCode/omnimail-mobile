@@ -39,6 +39,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # node --test on .ts files relies on type stripping, on by default from
+      # Node 22.18; setup-node's "22" resolves to the latest 22.x.
+      - name: Unit tests
+        run: npm test
+
       # The closest thing to "does the app actually load" without a device: a
       # real Metro production build resolves every import and every route, so
       # a broken module path or a bad expo-router file cannot reach a build.

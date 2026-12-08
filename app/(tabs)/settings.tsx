@@ -12,7 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Notifications from "expo-notifications";
 import {
@@ -41,6 +41,7 @@ import {
   Trash2,
   AlertTriangle,
   Calendar as CalendarIcon,
+  History,
 } from "lucide-react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
@@ -65,6 +66,7 @@ import { Spacing, Typography } from "../../src/constants/theme";
 export default function SettingsScreen() {
   const { user, serverUrl, logout, deleteAccount } = useAuth();
   const { colors, isDark, toggleTheme } = useTheme();
+  const router = useRouter();
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
@@ -955,6 +957,32 @@ export default function SettingsScreen() {
             )}
           </View>
         )}
+
+        {/* Activity log: every send (each step), sync and mailbox change */}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open activity log"
+          onPress={() => router.push("/activity" as any)}
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.surface, borderColor: colors.border, minHeight: 44 },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+              <History size={20} color={colors.textSecondary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                  Activity log
+                </Text>
+                <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
+                  Check whether a message was sent and saved to Sent, plus syncs and errors.
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
 
         {/* Trusted Senders (remote image privacy) */}
         <View
