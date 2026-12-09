@@ -874,3 +874,24 @@ Still open (owner):
   delegate works), renders the inbox against the local server.
 
 UNKNOWN: SDK 57 on a physical device; Atas-Mac-Mini archive path.
+
+### CI after the SDK 57 push (2026-12-09)
+
+- **iOS 64 is on TestFlight (VALID).** Run 8533 failed on Atas-Mac-Mini with
+  `errSecInternalComponent` while codesigning `ExpoFileSystem.framework`
+  (the known Atas-Mac-Mini signing problem); dispatched run 8538 landed on
+  Sarah-mac-mini and succeeded.
+- **Android was OOM-killed three times** (runs 8533, 8538, 8540): the job
+  container is capped at 8 GB and ninja starts one clang++ per core on the
+  16-core Hetzner runner. `CMAKE_BUILD_PARALLEL_LEVEL` (what
+  `_game-template` uses) does nothing: AGP calls ninja directly, not
+  `cmake --build`. Fix: `.github/gradle/limit-native-parallelism.gradle`, a
+  Gradle init script adding CMake job pools (2 compiles, 1 link) to every
+  module; peak 2 concurrent clang++ measured locally. Android 66 then built.
+  The template has the same ineffective fix.
+- **Play:** internal = 66 (draft), production draft = 66 with the release
+  notes; Play reports target SDK 36, API 24+. The only production error left
+  is "complete the steps listed on the Dashboard" = Sign-in details, Target
+  audience, Data safety. Warning: no deobfuscation file (R8 off, harmless).
+- The yellow "Declare your trader status" banner is account-level (EU DSA)
+  and also needs the owner.
