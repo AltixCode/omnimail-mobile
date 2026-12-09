@@ -895,3 +895,16 @@ UNKNOWN: SDK 57 on a physical device; Atas-Mac-Mini archive path.
   audience, Data safety. Warning: no deobfuscation file (R8 off, harmless).
 - The yellow "Declare your trader status" banner is account-level (EU DSA)
   and also needs the owner.
+
+### Play declarations finished (2026-12-09, evening)
+
+- Sign in details saved: set "Review account", username
+  `demo-mobile-shots@altixcode.com`, instructions (keep server "AltixCode
+  Cloud"), full-access ticked, Google partner testing toggle **off**.
+  **Password left blank for the owner**: the value is in App Store Connect →
+  OmniMail → 1.0 → App Review Information.
+- Target audience: 18 and over. Data safety: saved (no longer a draft).
+- Trader status: declared by the owner.
+- Demo inbox no longer empty in production: web `ed38373` (offline demo
+  hosts) deployed and the seed re-run.
+- Not sent for review: without the password the reviewer cannot sign in.
