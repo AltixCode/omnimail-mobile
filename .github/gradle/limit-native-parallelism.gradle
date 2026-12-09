@@ -1,0 +1,19 @@
+// Caps concurrent clang++ processes per native module in CI.
+//
+// AGP runs ninja directly, so CMAKE_BUILD_PARALLEL_LEVEL is ignored and
+// ninja starts one compile per core. On the 16-core Linux runner, inside its
+// 8 GB job container, that OOM-killed the Gradle JVM once SDK 57 brought in
+// reanimated/worklets C++. CMake job pools are honoured by the Ninja
+// generator; with --max-workers=2 this allows at most 4 compiles at once.
+def poolArgs = [
+    '-DCMAKE_JOB_POOLS=compile=2;link=1',
+    '-DCMAKE_JOB_POOL_COMPILE=compile',
+    '-DCMAKE_JOB_POOL_LINK=link',
+]
+allprojects {
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        plugins.withId(pluginId) {
+            android.defaultConfig.externalNativeBuild.cmake.arguments(*poolArgs)
+        }
+    }
+}

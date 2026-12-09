@@ -529,21 +529,21 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           mkdir -p build/output
-          # ninja reads this; without it the NDK starts one clang++ per core and
-          # no Gradle flag restrains it. SDK 57 compiles enough C++ that the
-          # unrestrained build was OOM-killed on the 16-core Hetzner runner.
-          export CMAKE_BUILD_PARALLEL_LEVEL=2
+          # Native compiles are capped by .github/gradle/limit-native-parallelism.gradle
+          # (CMake job pools). Without it ninja starts one clang++ per core and
+          # the SDK 57 build was OOM-killed in the 8 GB Linux job container.
+          # CMAKE_BUILD_PARALLEL_LEVEL does not work here: AGP calls ninja directly.
           cd android
           mkdir -p "$RUNNER_TEMP/gradle-home"
           export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-home"
           echo "Building Release APK..."
-          ./gradlew assembleRelease --stacktrace --no-daemon --max-workers=2 -Porg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1536m" -Dkotlin.compiler.execution.strategy=in-process \
+          ./gradlew assembleRelease --init-script ../.github/gradle/limit-native-parallelism.gradle --stacktrace --no-daemon --max-workers=2 -Porg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1536m" -Dkotlin.compiler.execution.strategy=in-process \
             "-Pandroid.injected.signing.store.file=$KEYSTORE_PATH" \
             "-Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD" \
             "-Pandroid.injected.signing.key.alias=$KEY_ALIAS" \
             "-Pandroid.injected.signing.key.password=$KEY_PASSWORD"
           echo "Building Release AAB Bundle..."
-          ./gradlew bundleRelease --stacktrace --no-daemon --max-workers=2 -Porg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1536m" -Dkotlin.compiler.execution.strategy=in-process \
+          ./gradlew bundleRelease --init-script ../.github/gradle/limit-native-parallelism.gradle --stacktrace --no-daemon --max-workers=2 -Porg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1536m" -Dkotlin.compiler.execution.strategy=in-process \
             "-Pandroid.injected.signing.store.file=$KEYSTORE_PATH" \
             "-Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD" \
             "-Pandroid.injected.signing.key.alias=$KEY_ALIAS" \
