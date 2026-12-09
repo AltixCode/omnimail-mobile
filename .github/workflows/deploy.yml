@@ -529,6 +529,10 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           mkdir -p build/output
+          # ninja reads this; without it the NDK starts one clang++ per core and
+          # no Gradle flag restrains it. SDK 57 compiles enough C++ that the
+          # unrestrained build was OOM-killed on the 16-core Hetzner runner.
+          export CMAKE_BUILD_PARALLEL_LEVEL=2
           cd android
           mkdir -p "$RUNNER_TEMP/gradle-home"
           export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-home"
