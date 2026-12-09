@@ -770,4 +770,24 @@ UNKNOWN (not run):
 - Android build of this change on an emulator.
 - Failure path on device (toast with Retry after server error) — covered by
   unit tests only.
-- Real device / TestFlight build behaviour until the CI build lands.
+- Real-device behaviour of build 62 (nobody has opened it on a phone yet).
+
+Shipped (2026-12-09), build 62 = commit `67ee90d`:
+
+- CI run 8468 green, including the unit tests (now run in CI; `node --test`
+  takes a quoted glob because Node 22 reads a bare `tests/` as a module).
+- iOS had failed every deploy since build 56. Two causes, both runner-side:
+  Atas-Mac-Mini cannot use its login-keychain identity ("unable to build
+  chain to self-signed root"), and `02c9746`'s fix for that — pinning
+  codesign to the ephemeral keychain — broke Sarah-mac-mini ("no identity
+  found"). The archive step now tries plain automatic signing first and only
+  retries pinned to the ephemeral keychain. Run 8469 archived on the first
+  attempt on Sarah-mac-mini. The retry path has not been exercised on
+  Atas-Mac-Mini: UNKNOWN whether it builds there.
+- TestFlight: build 62 VALID, added to "Internal Testers" (that group does
+  not get every build automatically) with What to Test set.
+- Play: vc 62 on internal (draft) and on **production as a draft**, replacing
+  the stale vc 56 draft. Play refuses a `completed` release while the app is
+  still a draft app ("Only releases with status draft may be created on draft
+  app"), so going live needs the first production release published from the
+  Play Console. Nothing more can be done from the API until then.
