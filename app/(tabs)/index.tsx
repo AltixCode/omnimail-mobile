@@ -99,7 +99,7 @@ export default function InboxScreen() {
   const [batchLoading, setBatchLoading] = useState(false);
 
   // Search debounce
-  const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleSearchChange = (text: string) => {
     setSearchQuery(text);
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);

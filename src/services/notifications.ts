@@ -11,7 +11,8 @@ export const EMAIL_NOTIFICATION_CATEGORY = "email_actions";
 // Configure foreground notification handling
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: true,
   }),

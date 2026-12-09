@@ -44,7 +44,7 @@ import {
   History,
 } from "lucide-react-native";
 import * as DocumentPicker from "expo-document-picker";
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { COMMON_TIMEZONES, getDeviceTimezone } from "../../src/services/timezone";
 import { errorTrackingEnabled, sendTestErrorReport } from "../../src/services/errorTracking";

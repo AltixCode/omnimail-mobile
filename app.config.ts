@@ -1,5 +1,4 @@
-import type { ExpoConfig } from "expo/config";
-import baseConfig from "./app.json";
+import type { ConfigContext, ExpoConfig } from "expo/config";
 
 /**
  * Marketing version and build number.
@@ -14,7 +13,7 @@ import baseConfig from "./app.json";
  * for why: a GitHub/Forgejo Actions expression for a missing var renders as
  * the empty STRING, which `??` would pass straight through.
  */
-const VERSION = process.env.APP_VERSION || baseConfig.expo.version || "1.0.0";
+const VERSION_FALLBACK = "1.0.0";
 const BUILD = process.env.APP_BUILD || "1";
 
 /**
@@ -33,29 +32,27 @@ const sentryPlugin: [string, Record<string, string>] = [
   },
 ];
 
-const config: ExpoConfig = {
-  ...(baseConfig.expo as ExpoConfig),
-  plugins: [...((baseConfig.expo as ExpoConfig).plugins ?? []), sentryPlugin],
-  version: VERSION,
+export default ({ config }: ConfigContext): ExpoConfig => ({
+  ...config,
+  name: config.name ?? "OmniMail",
+  slug: config.slug ?? "omnimail",
+  plugins: [...(config.plugins ?? []), sentryPlugin],
+  version: process.env.APP_VERSION || config.version || VERSION_FALLBACK,
   ios: {
-    ...baseConfig.expo.ios,
+    ...config.ios,
     buildNumber: BUILD,
   },
   android: {
-    ...baseConfig.expo.android,
+    ...config.android,
     versionCode: Number.parseInt(BUILD, 10),
   },
   runtimeVersion: { policy: "appVersion" },
   owner: process.env.EXPO_OWNER || "altixcodes-team",
   extra: {
-    ...(baseConfig.expo as ExpoConfig).extra,
+    ...config.extra,
     errortrackDsn: ERRORTRACK_DSN,
     eas: {
-      projectId:
-        process.env.EAS_PROJECT_ID ||
-        (baseConfig.expo as ExpoConfig).extra?.eas?.projectId,
+      projectId: process.env.EAS_PROJECT_ID || config.extra?.eas?.projectId,
     },
   },
-};
-
-export default config;
+});

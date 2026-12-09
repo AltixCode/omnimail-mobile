@@ -791,3 +791,86 @@ Shipped (2026-12-09), build 62 = commit `67ee90d`:
   still a draft app ("Only releases with status draft may be created on draft
   app"), so going live needs the first production release published from the
   Play Console. Nothing more can be done from the API until then.
+
+## Update (2026-12-09, later): Expo SDK 57 / targetSdk 36, Play production setup
+
+Why: Play refused production for vc 62 because it targeted SDK 35 and its
+native libraries were not 16 KB page-aligned. Both need a rebuild, so the app
+moved from Expo SDK 52 (RN 0.76) to SDK 57 (RN 0.86.3, React 19.2.3), the
+portfolio standard (calcpair is the reference).
+
+What changed:
+
+- `package.json`: every expo-* package on its ~57 line; react-native-reanimated
+  4.5.1 + react-native-worklets 0.10.1 pinned (npm otherwise pulls a reanimated
+  whose peer range breaks resolution); lucide-react-native ^1.89 (0.x caps React
+  at 18); `expo-build-properties` added.
+- `app.json`: `splash` moved into the `expo-splash-screen` plugin (SDK 57 drops
+  the top-level key); `expo-build-properties` sets compileSdk/targetSdk 36,
+  minSdk 24, arm64-v8a + armeabi-v7a.
+- `app.config.ts`: `({ config }: ConfigContext)` form, so app.json is actually
+  read (expo-doctor flagged it was being ignored).
+- `plugins/withUIScene.js`: calcpair's SDK 57 Swift SceneDelegate. Neither the
+  old nor the new version forwards `openURLContexts`, so deep links into a
+  running app are a pre-existing gap.
+- `expo-file-system/legacy` import for the old API; `ReturnType<typeof
+  setTimeout>` instead of `NodeJS.Timeout`; notification handler uses
+  `shouldShowBanner`/`shouldShowList`. Expo 57 removed `expo-env.d.ts` and
+  rewrote `tsconfig.json`'s include itself.
+
+Verified locally:
+
+- `tsc --noEmit` clean, `npm test` 6/6, expo-doctor 21/21, `expo export` iOS +
+  Android OK.
+- Release APK/AAB (`./gradlew assembleRelease bundleRelease`, with
+  `SENTRY_DISABLE_AUTO_UPLOAD=true` because no Sentry org is configured
+  locally): `aapt2` reports targetSdkVersion 36; `zipalign -c -P 16` passes;
+  all 25 arm64 `.so` files have 16 KB LOAD alignment; no `AD_ID` permission.
+- Debug build on Pixel_8_API_35 emulator against the local web server: reaches
+  first frame, signs in, inbox/message/calendar/compose render.
+
+Play phone screenshots: `store/screenshots/android-phone/` (4 frames,
+1080x2400, demo status bar, `scripts/check-shot-backlink.py` ok on each),
+uploaded to the en-US listing. Captured against the **local** server with the
+`seed-demo-account.mjs` data. The Settings frame was dropped because it shows
+the local server URL.
+
+**Heads-up — the production demo account now shows an empty inbox.** Today's
+web fix scopes listings to `syncActive: true` accounts, and
+`seed-demo-account.mjs` creates the demo mail account with `syncActive: false`
+(so the IMAP worker never touches the fake host). If App Review signs in with
+`demo-mobile-shots@altixcode.com`, it sees an empty inbox. Locally I flipped it
+to `true` for the screenshots; production is unchanged. Decide whether to flip
+it there too (the worker will then try `imap.example.com` and log failures) or
+give the demo row a separate "display only" path.
+
+Play Console (done from the console on 2026-12-09, for owner review):
+
+- Privacy policy `https://webmail.altixcode.com/privacy`; Ads: none;
+  Financial features: none; Health: none; Government app: no; Advertising ID:
+  not used.
+- Content rating: Communication app; users can report content; no location
+  sharing, digital purchases, blocking, chat moderation or friends-only mode.
+- Data safety: collected, encrypted in transit, account = email + password,
+  deletion URL = privacy page (section 4). Types, all collected / not shared /
+  not processed ephemerally: Name, Email address, User IDs (functionality +
+  account management); Emails (functionality); Files and docs, Calendar events
+  (functionality, optional); Crash logs, Diagnostics (analytics); Device or
+  other IDs (functionality + analytics). **Saved as a draft only**: Play will
+  not finalise it until Target audience is set.
+- Production countries: all 178.
+
+Still open (owner):
+
+- **Sign-in details** (App access): reviewer account and password. Target
+  audience cannot be started until this is saved; then Target audience = 18+,
+  then Data safety → Save.
+- After the SDK 57 build lands on internal (CI, next build number), point the
+  production draft at that versionCode and send it for review from the console.
+
+- iOS Release build on the iPhone 17 simulator (local `pod install` needs
+  `LANG=en_US.UTF-8`; `ios/.xcode.env.local` sets
+  `SENTRY_DISABLE_AUTO_UPLOAD=true` locally): launches, stays up (UIScene
+  delegate works), renders the inbox against the local server.
+
+UNKNOWN: SDK 57 on a physical device; Atas-Mac-Mini archive path.

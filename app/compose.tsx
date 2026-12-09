@@ -180,7 +180,7 @@ export default function ComposeScreen() {
   const [draftId, setDraftId] = useState<string | null>(params.draftId || null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [lastSavedTime, setLastSavedTime] = useState<Date | null>(null);
-  const draftSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const draftSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftIdRef = useRef<string | null>(params.draftId || null);
   // One idempotency key per message being composed: retries never send twice.
   const clientSendIdRef = useRef<string>(newClientSendId());
