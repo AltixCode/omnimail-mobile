@@ -1,5 +1,10 @@
 import * as Sentry from "@sentry/react-native";
 import Constants from "expo-constants";
+import {
+  canSendTestErrorReport,
+  sendTestErrorReportWith,
+  stripQuery,
+} from "./errorTrackingPolicy";
 
 /**
  * Crash and error reporting to Altix ErrorTrack (Sentry-compatible, our own server).
@@ -15,14 +20,12 @@ import Constants from "expo-constants";
 
 const dsn: string | undefined = Constants.expoConfig?.extra?.errortrackDsn || undefined;
 
-export const errorTrackingEnabled = Boolean(dsn);
+const isDev = typeof __DEV__ !== "undefined" ? __DEV__ : false;
 
-/** `https://host/api/messages?query=x` → `https://host/api/messages`. */
-export function stripQuery(url: unknown): unknown {
-  if (typeof url !== "string") return url;
-  const i = url.search(/[?#]/);
-  return i === -1 ? url : url.slice(0, i);
-}
+export const errorTrackingEnabled = Boolean(dsn);
+export const testErrorReportEnabled = canSendTestErrorReport(isDev, errorTrackingEnabled);
+
+export { stripQuery };
 
 if (dsn) {
   Sentry.init({
@@ -55,14 +58,13 @@ if (dsn) {
   });
 }
 
-/** Sends one handled test error, to check that reports arrive (Settings → Diagnostics). */
+/** Sends one handled test error in dev builds, to check that reports arrive (Settings → Diagnostics). */
 export function sendTestErrorReport(): string | undefined {
-  if (!errorTrackingEnabled) return undefined;
-  try {
-    throw new Error("OmniMail test error report");
-  } catch (e) {
-    return Sentry.captureException(e);
-  }
+  return sendTestErrorReportWith({
+    isDev,
+    trackingEnabled: errorTrackingEnabled,
+    captureException: (e) => Sentry.captureException(e),
+  });
 }
 
 export { Sentry };

@@ -47,7 +47,7 @@ import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { COMMON_TIMEZONES, getDeviceTimezone } from "../../src/services/timezone";
-import { errorTrackingEnabled, sendTestErrorReport } from "../../src/services/errorTracking";
+import { sendTestErrorReport, testErrorReportEnabled } from "../../src/services/errorTracking";
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme } from "../../src/context/ThemeContext";
 import { api } from "../../src/services/api";
@@ -910,8 +910,8 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* Diagnostics: only in builds that report errors */}
-        {errorTrackingEnabled && (
+        {/* Diagnostics: only in dev builds that report errors */}
+        {testErrorReportEnabled && (
           <View
             style={[
               styles.sectionCard,
