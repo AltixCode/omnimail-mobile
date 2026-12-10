@@ -1231,8 +1231,8 @@ export default function MessageDetailScreen() {
           </View>
         )}
 
-        {/* Remote Image Privacy Banner */}
-        {message.bodyHtml ? (
+        {/* Remote Image Privacy Banner: only for mail that has remote images */}
+        {message.bodyHtml && blockRemoteImages(message.bodyHtml) !== message.bodyHtml ? (
           <View
             style={[
               styles.privacyBanner,
