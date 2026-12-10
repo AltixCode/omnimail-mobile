@@ -696,7 +696,7 @@ export default function MessageDetailScreen() {
             li { margin: 0.25em 0 !important; }
             li > p { margin: 0 0 0.25em 0 !important; }
             pre, code { white-space: pre-wrap; font-size: 13px; }
-            blockquote { border-left: 3px solid ${isDark ? "#374151" : "#E2E8F0"}; margin-left: 0; padding-left: 12px; color: ${isDark ? "#9CA3AF" : "#64748B"}; }
+            blockquote { border-left: 3px solid ${isDark ? "#374151" : "#E2E8F0"}; margin-left: 0; padding-left: 12px; color: ${isDark ? "#9CA3AF" : "#5B6A81"}; }
           </style>
         </head>
         <body>

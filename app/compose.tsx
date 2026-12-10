@@ -600,7 +600,7 @@ export default function ComposeScreen() {
   const [composeHtmlSource] = useState(() => {
     const textColor = isDark ? "#E2E8F0" : "#1E293B";
     const bgColor = isDark ? "#111827" : "#FFFFFF";
-    const placeholderColor = isDark ? "#64748B" : "#94A3B8";
+    const placeholderColor = isDark ? "#94A3B8" : "#5B6A81";
     return `
       <!DOCTYPE html>
       <html>
