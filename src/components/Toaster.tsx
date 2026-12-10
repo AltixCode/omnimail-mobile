@@ -9,12 +9,16 @@ import { toastStore, type Toast } from "../services/feedback";
  * Bottom-of-screen toasts for every action's outcome. Errors stay until
  * dismissed and carry Retry; screen readers hear each new toast.
  */
+// Tab bar (60) + compose button offset (24) and height (56), plus a gap: a toast
+// must never cover the button.
+const ABOVE_COMPOSE_BUTTON = 148;
+
 export function Toaster() {
   const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.get, toastStore.get);
   const insets = useSafeAreaInsets();
   if (toasts.length === 0) return null;
   return (
-    <View pointerEvents="box-none" style={[styles.host, { bottom: insets.bottom + 72 }]}>
+    <View pointerEvents="box-none" style={[styles.host, { bottom: insets.bottom + ABOVE_COMPOSE_BUTTON }]}>
       {toasts.map((t) => (
         <ToastRow key={t.id} toast={t} />
       ))}
