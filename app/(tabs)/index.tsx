@@ -88,6 +88,8 @@ export default function InboxScreen() {
   // State
   const [messages, setMessages] = useState<MessageListItem[]>([]);
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
+  // "Add your first account" is only true once the list has really loaded.
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
     null,
   );
@@ -143,6 +145,7 @@ export default function InboxScreen() {
         (a) => a.syncActive !== false,
       );
       setAccounts(activeAccounts);
+      setAccountsLoaded(true);
       setSelectedAccountId((prev) =>
         prev && !activeAccounts.some((a) => a.id === prev) ? null : prev,
       );
@@ -842,7 +845,7 @@ export default function InboxScreen() {
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.4}
           ListEmptyComponent={
-            accounts.length === 0 ? (
+            accounts.length === 0 && !accountsLoaded ? null : accounts.length === 0 ? (
               <EmptyState
                 icon={<Mail size={56} color={colors.primary} />}
                 title="Hey! This is empty"

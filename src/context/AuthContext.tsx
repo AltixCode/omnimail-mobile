@@ -7,7 +7,8 @@ import {
   getUser,
   DEFAULT_SERVER_URL,
 } from "../services/storage";
-import { api } from "../services/api";
+import { api, onSessionExpired } from "../services/api";
+import { toast } from "../services/feedback";
 import { unregisterDevicePushTokenAsync } from "../services/notifications";
 
 interface AuthContextValue {
@@ -38,6 +39,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     restoreSession();
+    return onSessionExpired(() => {
+      setUser(null);
+      setToken(null);
+      setIsAuthenticated(false);
+      toast.error("Signed out", { description: "Your session ended. Please sign in again." });
+    });
   }, []);
 
   const restoreSession = async () => {
@@ -56,19 +63,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(savedUser);
         setIsAuthenticated(true);
 
-        // Verify session validity with backend in background
+        // Verify session validity with backend in background. The server
+        // answers 200 with `authenticated: false` for a dead token.
         api.auth
           .me()
           .then((res) => {
-            if (res.user) {
+            if (res.authenticated === false) {
+              logout();
+            } else if (res.user) {
               setUser(res.user);
             }
           })
           .catch((err) => {
-            if (err.status === 401) {
-              // Token expired or invalid
-              logout();
-            }
+            if (err.status === 401) logout();
           });
       }
     } catch (error) {

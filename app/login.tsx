@@ -28,9 +28,14 @@ import { Spacing, Typography } from "../src/constants/theme";
 import { DEFAULT_SERVER_URL } from "../src/services/storage";
 
 const SERVER_PRESETS = [
-  { label: "AltixCode Cloud", url: "https://webmail.altixcode.com" },
-  { label: "Local Dev (3000)", url: "http://localhost:3000" },
-  { label: "Android Emulator", url: "http://10.0.2.2:3000" },
+  { label: "AltixCode Cloud", url: DEFAULT_SERVER_URL },
+  // Development targets mean nothing to someone who installed the app.
+  ...(__DEV__
+    ? [
+        { label: "Local Dev (3000)", url: "http://localhost:3000" },
+        { label: "Android Emulator", url: "http://10.0.2.2:3000" },
+      ]
+    : []),
 ];
 
 export default function LoginScreen() {
@@ -39,7 +44,13 @@ export default function LoginScreen() {
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [url, setUrl] = useState(serverUrl || DEFAULT_SERVER_URL);
-  const [isCustomServer, setIsCustomServer] = useState(false);
+  // A server that is not one of the presets is a self-hosted one.
+  const [isCustomServer, setIsCustomServer] = useState(
+    () => !SERVER_PRESETS.some((preset) => preset.url === (serverUrl || DEFAULT_SERVER_URL)),
+  );
+  // Most people never change the server, so the choices start folded away.
+  const [showServer, setShowServer] = useState(false);
+  const serverExpanded = showServer || isCustomServer;
 
   // Form Fields
   const [name, setName] = useState("");
@@ -50,7 +61,8 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async () => {
+  // The return key passes the field's own text, which can be newer than state.
+  const handleSubmit = async (typed: string = password) => {
     setError(null);
 
     const targetUrl = url.trim().replace(/\/+$/, "");
@@ -64,7 +76,7 @@ export default function LoginScreen() {
       return;
     }
 
-    if (!password) {
+    if (!typed) {
       setError("Please enter your password.");
       return;
     }
@@ -100,7 +112,7 @@ export default function LoginScreen() {
     } else {
       try {
         setLoading(true);
-        await login(email.trim(), password, targetUrl);
+        await login(email.trim(), typed, targetUrl);
       } catch (err: any) {
         console.error("Login failed:", err);
         setError(
@@ -115,12 +127,14 @@ export default function LoginScreen() {
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? undefined : "height"}
         style={styles.keyboardView}
       >
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          // iOS scrolls the focused field above the keyboard.
+          automaticallyAdjustKeyboardInsets
         >
           {/* Header */}
           <View style={styles.header}>
@@ -157,6 +171,20 @@ export default function LoginScreen() {
           </View>
 
           {/* Server Selector Card */}
+          {!serverExpanded ? (
+            <TouchableOpacity
+              style={styles.serverSummary}
+              onPress={() => setShowServer(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Change server"
+            >
+              <Server size={15} color={colors.textSecondary} />
+              <Text style={[styles.serverSummaryText, { color: colors.textSecondary }]}>
+                AltixCode Cloud
+              </Text>
+              <Text style={[styles.serverSummaryLink, { color: colors.primary }]}>Use your own server</Text>
+            </TouchableOpacity>
+          ) : (
           <View
             style={[
               styles.serverCard,
@@ -248,6 +276,7 @@ export default function LoginScreen() {
               </Text>
             )}
           </View>
+          )}
 
           {/* Main Auth Card */}
           <View
@@ -335,6 +364,8 @@ export default function LoginScreen() {
               keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
+              autoComplete="email"
+              textContentType="username"
               leftIcon={<Mail size={18} color={colors.textMuted} />}
             />
 
@@ -345,6 +376,10 @@ export default function LoginScreen() {
               onChangeText={setPassword}
               secureTextEntry
               autoCapitalize="none"
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              textContentType={mode === "login" ? "password" : "newPassword"}
+              returnKeyType={mode === "login" ? "go" : "default"}
+              onSubmitEditing={mode === "login" ? (e) => handleSubmit(e.nativeEvent.text) : undefined}
               leftIcon={<Lock size={18} color={colors.textMuted} />}
               helperText={mode === "register" ? "Minimum 6 characters" : undefined}
             />
@@ -363,7 +398,7 @@ export default function LoginScreen() {
 
             <Button
               title={mode === "login" ? "Sign In" : "Create Account & Start"}
-              onPress={handleSubmit}
+              onPress={() => handleSubmit()}
               loading={loading}
               size="lg"
               style={styles.submitButton}
@@ -443,6 +478,16 @@ const styles = StyleSheet.create({
     fontSize: Typography.sizes.sm,
     textAlign: "center",
   },
+  serverSummary: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    minHeight: 44,
+    marginBottom: Spacing.sm,
+  },
+  serverSummaryText: { fontSize: Typography.sizes.sm },
+  serverSummaryLink: { fontSize: Typography.sizes.sm, fontWeight: Typography.weights.semibold },
   serverCard: {
     borderRadius: 14,
     borderWidth: 1,

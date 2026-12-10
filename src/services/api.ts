@@ -1,3 +1,4 @@
+import { createSessionWatch } from "./session";
 import {
   getServerUrl,
   getAuthToken,
@@ -77,6 +78,22 @@ export interface ActivityItem {
   createdAt: string;
 }
 
+const sessionListeners = new Set<() => void>();
+
+/** Called when the server no longer accepts the stored sign-in. */
+export function onSessionExpired(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => void sessionListeners.delete(listener);
+}
+
+const session = createSessionWatch({
+  check: () => api.auth.me(),
+  expire: async () => {
+    await clearAllAuthData();
+    sessionListeners.forEach((listener) => listener());
+  },
+});
+
 async function request<T>(
   path: string,
   options: RequestInit & { serverUrlOverride?: string; timeoutMs?: number } = {},
@@ -137,6 +154,10 @@ async function request<T>(
     );
   } finally {
     clearTimeout(timeoutId);
+  }
+
+  if (response.status === 401 && token && !path.startsWith("/api/auth/")) {
+    void session.verify();
   }
 
   if (!response.ok) {
@@ -210,8 +231,8 @@ export const api = {
       return { user: result.user, token: result.token };
     },
 
-    async me(): Promise<{ user: User }> {
-      return await request<{ user: User }>("/api/auth/me");
+    async me(): Promise<{ user: User | null; authenticated?: boolean }> {
+      return await request<{ user: User | null; authenticated?: boolean }>("/api/auth/me");
     },
 
     async logout(): Promise<void> {
