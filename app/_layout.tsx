@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Sentry } from "../src/services/errorTracking";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { View, ActivityIndicator, StyleSheet } from "react-native";
+import { View, ActivityIndicator, StyleSheet, AppState } from "react-native";
 import * as Notifications from "expo-notifications";
 import { ThemeProvider, useTheme } from "../src/context/ThemeContext";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
@@ -12,6 +12,7 @@ import {
   setupNotificationCategoriesAsync,
   handleNotificationResponse,
   ensurePushRegistrationAsync,
+  syncBadgeAsync,
 } from "../src/services/notifications";
 import LoginScreen from "./login";
 import { Toaster } from "../src/components/Toaster";
@@ -46,6 +47,10 @@ function RootNavigation() {
   useEffect(() => {
     if (!isAuthenticated || isLoading) return;
     void ensurePushRegistrationAsync();
+    void syncBadgeAsync();
+    // Leaving the app is when the user has finished reading.
+    const subscription = AppState.addEventListener("change", () => void syncBadgeAsync());
+    return () => subscription.remove();
   }, [isAuthenticated, isLoading]);
 
   useEffect(() => {

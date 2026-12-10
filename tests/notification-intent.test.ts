@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { notificationIntent, DEFAULT_ACTION } from "../src/services/notificationIntent.ts";
+import { notificationIntent, unreadInboxCount, DEFAULT_ACTION } from "../src/services/notificationIntent.ts";
 
 const response = (actionIdentifier: string, content: Record<string, unknown>) => ({
   actionIdentifier,
@@ -33,4 +33,16 @@ test("test pushes, unknown actions and broken payloads do nothing", () => {
   assert.equal(notificationIntent(response("archive", { dataString: "{nope" })), null);
   assert.equal(notificationIntent(null), null);
   assert.equal(notificationIntent({ data: {} }), null);
+});
+
+test("the app icon badge counts unread inbox mail of accounts that notify", () => {
+  const folder = (path: string, specialUse: string | null, unreadCount: number) => ({ path, specialUse, unreadCount });
+  const accounts = [
+    { id: "a", folders: [folder("INBOX", "\\Inbox", 3), folder("Spam", "\\Junk", 9)] },
+    { id: "b", folders: [folder("INBOX", null, 2)] },
+    { id: "muted", folders: [folder("INBOX", "\\Inbox", 50)] },
+    { id: "empty" },
+  ];
+  assert.equal(unreadInboxCount(accounts, ["muted"]), 5);
+  assert.equal(unreadInboxCount([], []), 0);
 });
