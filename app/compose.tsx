@@ -3494,10 +3494,12 @@ const styles = StyleSheet.create({
   rtToolbar: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xs,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 18,
+    // The AI buttons drop to a second line on a phone instead of off screen.
+    flexWrap: "wrap",
+    columnGap: 8,
   },
   rtToolbarButton: {
     minWidth: 40,
@@ -3514,8 +3516,8 @@ const styles = StyleSheet.create({
   aiActionButton: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    minHeight: 36,
     borderRadius: 8,
     borderWidth: 1,
   },
