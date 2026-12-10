@@ -908,3 +908,45 @@ UNKNOWN: SDK 57 on a physical device; Atas-Mac-Mini archive path.
 - Demo inbox no longer empty in production: web `ed38373` (offline demo
   hosts) deployed and the seed re-run.
 - Not sent for review: without the password the reviewer cannot sign in.
+
+## Update (2026-12-10): rich notifications, preferences, mail-handling fixes
+
+Fixed:
+
+- Delete (swipe, long press, bulk) destroyed mail for good while saying "Moved to Trash". It now moves to Trash.
+- Message HTML ran scripts in the WebView. Scripts are off and links cannot navigate the view.
+- Pull to refresh hung. A dead session left the app looking signed in.
+- Muted and selected-chip text failed WCAG AA. Toasts covered the compose button.
+
+Added: Preferences screen (theme, list spacing, swipe actions, undo send, signatures,
+templates, remote images, notifications), snooze, bulk actions, unsubscribe, Bcc.
+
+Notifications:
+
+- The server builds the content (`src/lib/mail-push.ts` in the web repo). It must be deployed first.
+- Buttons: Mark as read, Archive or Delete, Reply. Android handles them with the app closed
+  through the `expo-task-manager` task in `src/services/notifications.ts`.
+- `index.js` is the entry file and must import that module before `expo-router/entry`. Expo
+  Router loads `app/_layout.tsx` only on render, so a headless start otherwise logs
+  `No task registered for key expo-task-manager` and the buttons do nothing.
+- Never call `setBadgeCountAsync(0)` on Android: it cancels every delivered notification.
+- Android small icon is `assets/notification-icon.png` (white on transparent). Do not name a
+  notification sound `"default"`; Android reads it as a missing custom file.
+- Grouping on Android needs expo-notifications 58.1.1 or later. Not available on SDK 57.
+
+Verified on the iOS 26 simulator (Release), with pushes injected by `simctl push` using the
+server's own payload builder: banner and lock screen content, badge, Archive without opening
+the app, Reply from a closed app, tap to open.
+
+Verified on an Android 15 emulator (debug build) with the local sample notification:
+appearance, icon, three buttons, and with the process killed, Archive (message moved on the
+server) and Reply (composer opens filled in).
+
+UNKNOWN (not run): real APNs and FCM delivery (so also a pushed, not local, notification on
+Android), snooze waking, templates and Bcc in a real send.
+
+Seen once, not investigated: React "state update on a component that hasn't mounted" from
+Expo Router's `ContextNavigator` when reopening after Android killed the process (dev build).
+
+Not built: mail rules, block sender, labels, web push with no tab open, sender avatar in
+notifications, inline quick reply.
