@@ -221,6 +221,57 @@ export default function PreferencesScreen() {
             />
           </Section>
 
+          <Section title="Notifications" hint="These apply to all your devices.">
+            <Toggle
+              label="Notify me about new mail"
+              value={preferences.notifications}
+              onChange={(notifications) => void update({ notifications })}
+            />
+            {preferences.notifications ? (
+              <>
+                <Choices
+                  label="Show in the notification"
+                  value={preferences.notificationPreview}
+                  options={[
+                    { value: "full", label: "Sender, subject, preview" },
+                    { value: "subject", label: "Sender and subject" },
+                    { value: "none", label: "Nothing" },
+                  ]}
+                  onChange={(notificationPreview) => void update({ notificationPreview })}
+                />
+                <Choices
+                  label="Quick action button"
+                  value={preferences.notificationAction}
+                  options={[
+                    { value: "archive", label: "Archive" },
+                    { value: "trash", label: "Delete" },
+                  ]}
+                  onChange={(notificationAction) => void update({ notificationAction })}
+                />
+                <Toggle
+                  label="Play a sound"
+                  value={preferences.notificationSound}
+                  onChange={(notificationSound) => void update({ notificationSound })}
+                />
+                {accounts.map((account) => (
+                  <Toggle
+                    key={account.id}
+                    label={account.label}
+                    detail={account.emailAddress}
+                    value={!preferences.mutedAccountIds.includes(account.id)}
+                    onChange={(on) =>
+                      void update({
+                        mutedAccountIds: on
+                          ? preferences.mutedAccountIds.filter((id) => id !== account.id)
+                          : [...preferences.mutedAccountIds, account.id],
+                      })
+                    }
+                  />
+                ))}
+              </>
+            ) : null}
+          </Section>
+
           <Section title="Swipe actions">
             <Choices
               label="Swipe left"

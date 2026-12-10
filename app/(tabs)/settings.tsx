@@ -54,9 +54,9 @@ import { api } from "../../src/services/api";
 import {
   registerForPushNotificationsAsync,
   unregisterDevicePushTokenAsync,
-  scheduleLocalRichNotification,
+  showLocalSampleNotification,
 } from "../../src/services/notifications";
-import { getDeviceToken } from "../../src/services/storage";
+import { getDeviceToken, setPushOptOut } from "../../src/services/storage";
 import { MailAccount } from "../../src/types";
 import { Button } from "../../src/components/Button";
 import { Input } from "../../src/components/Input";
@@ -327,6 +327,7 @@ export default function SettingsScreen() {
     if (value) {
       try {
         setRegisteringPush(true);
+        await setPushOptOut(false);
         const res = await registerForPushNotificationsAsync();
         if (res.granted && res.token) {
           setPushEnabled(true);
@@ -351,6 +352,7 @@ export default function SettingsScreen() {
     } else {
       try {
         setRegisteringPush(true);
+        await setPushOptOut(true);
         await unregisterDevicePushTokenAsync();
         setPushEnabled(false);
         setPushToken(null);
@@ -371,26 +373,18 @@ export default function SettingsScreen() {
       setSendingTestPush(true);
       setTestPushStatus(null);
 
-      // Trigger local rich notification with email_actions category (Mark as read, Archive, Reply)
-      await scheduleLocalRichNotification(
-        "New Email: QA Verification",
-        "qa@itsata.com: Test email with attachments verified successfully.",
-        { type: "new_email", accountId: accounts[0]?.id },
-      );
-
-      // Also trigger server dispatch if registered
-      try {
-        await api.devices.testPush(
-          "OmniMail Push Alert",
-          "Test push notification dispatched successfully from the server!",
+      const sent = await api.devices
+        .testPush()
+        .then((res) => res.result?.sent ?? 0)
+        .catch(() => 0);
+      if (sent > 0) {
+        setTestPushStatus(`Sent from the server to ${sent} device${sent === 1 ? "" : "s"}.`);
+      } else {
+        await showLocalSampleNotification();
+        setTestPushStatus(
+          "The server could not reach a device, so this phone showed a local sample. Check that notifications are on.",
         );
-      } catch {
-        // If not registered with Expo push server on simulator, local rich alert was still triggered
       }
-
-      setTestPushStatus(
-        "Rich notification displayed with action buttons (Reply, Archive, Mark Read)!",
-      );
     } catch (err: any) {
       setTestPushStatus(`Error: ${err.message}`);
     } finally {

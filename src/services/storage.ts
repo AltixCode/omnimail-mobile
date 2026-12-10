@@ -11,6 +11,7 @@ const KEYS = {
   DEVICE_TOKEN: "omnimail_device_token",
   CONTACTS: "omnimail_contacts_list",
   PREFERENCES: "omnimail_preferences",
+  PUSH_OPT_OUT: "omnimail_push_opt_out",
 };
 
 // Web localStorage shim for browser / web preview testing
@@ -252,5 +253,23 @@ export async function setCachedPreferences(value: object | null): Promise<void> 
     else await setItem(KEYS.PREFERENCES, JSON.stringify({ ...value, templates: undefined }));
   } catch (error) {
     console.warn("Could not cache preferences:", error);
+  }
+}
+
+/** Remembers that the user switched notifications off on this device. */
+export async function getPushOptOut(): Promise<boolean> {
+  try {
+    return (await getItem(KEYS.PUSH_OPT_OUT)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export async function setPushOptOut(optedOut: boolean): Promise<void> {
+  try {
+    if (optedOut) await setItem(KEYS.PUSH_OPT_OUT, "1");
+    else await deleteItem(KEYS.PUSH_OPT_OUT);
+  } catch (error) {
+    console.error("Error storing notification choice:", error);
   }
 }

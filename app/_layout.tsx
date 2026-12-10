@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { Sentry } from "../src/services/errorTracking";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -10,7 +10,8 @@ import { PreferencesProvider } from "../src/context/PreferencesContext";
 import {
   registerBackgroundNotificationTask,
   setupNotificationCategoriesAsync,
-  handleNotificationActionResponse,
+  handleNotificationResponse,
+  ensurePushRegistrationAsync,
 } from "../src/services/notifications";
 import LoginScreen from "./login";
 import { Toaster } from "../src/components/Toaster";
@@ -39,27 +40,38 @@ function RootNavigation() {
   const router = useRouter();
   const segments = useSegments();
 
+  // A tap that launched the app waits here until the user is signed in.
+  const [pendingPath, setPendingPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated || isLoading) return;
+    void ensurePushRegistrationAsync();
+  }, [isAuthenticated, isLoading]);
+
+  useEffect(() => {
+    if (!isAuthenticated || isLoading || !pendingPath) return;
+    router.push(pendingPath as any);
+    setPendingPath(null);
+  }, [isAuthenticated, isLoading, pendingPath, router]);
+
   // Notification response listener for interactive actions & navigation
   useEffect(() => {
     setupNotificationCategoriesAsync();
     registerBackgroundNotificationTask();
 
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(
-      (response) => {
-        try {
-          handleNotificationActionResponse(response, (path) => {
-            router.push(path as any);
-          });
-        } catch (err) {
-          console.warn("Failed to handle notification tap navigation:", err);
-        }
-      }
+      (response) => handleNotificationResponse(response, setPendingPath),
     );
+    // The tap that cold-started the app happened before the listener existed.
+    const launched = Notifications.getLastNotificationResponse();
+    if (launched && handleNotificationResponse(launched, setPendingPath)) {
+      Notifications.clearLastNotificationResponse();
+    }
 
     return () => {
       responseSubscription.remove();
     };
-  }, [router]);
+  }, []);
 
   if (isLoading) {
     return (

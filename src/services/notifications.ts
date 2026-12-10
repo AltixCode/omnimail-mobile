@@ -1,12 +1,13 @@
 import * as Notifications from "expo-notifications";
+import * as TaskManager from "expo-task-manager";
 import * as Device from "expo-device";
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import { api } from "./api";
-import { getDeviceToken, setDeviceToken } from "./storage";
+import { getDeviceToken, setDeviceToken, getPushOptOut } from "./storage";
+import { notificationIntent, NotificationIntent } from "./notificationIntent";
 
 export const BACKGROUND_NOTIFICATION_TASK = "BACKGROUND-NOTIFICATION-TASK";
-export const EMAIL_NOTIFICATION_CATEGORY = "email_actions";
 
 // Configure foreground notification handling
 Notifications.setNotificationHandler({
@@ -18,92 +19,129 @@ Notifications.setNotificationHandler({
   }),
 });
 
+const handled = new Set<string>();
+
+/** Runs a button action without opening the app, and says so if it fails. */
+async function runQuickAction(intent: NotificationIntent): Promise<void> {
+  const { type, messageId, notificationId, key } = intent;
+  if (type === "open" || type === "reply" || handled.has(key)) return;
+  handled.add(key);
+  try {
+    if (type === "mark_read") await api.messages.update(messageId, { isRead: true });
+    else await api.messages.batch([messageId], type);
+    await Notifications.dismissNotificationAsync(notificationId);
+  } catch (error) {
+    handled.delete(key);
+    console.warn(`Notification action ${type} failed:`, error);
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "That did not work",
+        body: "Open OmniMail and try again.",
+        data: { messageId },
+      },
+      trigger: null,
+    });
+  }
+}
+
 /**
- * Configures interactive notification action buttons (Reply, Archive, Mark as Read)
+ * Handles a tap or button press. Opening the app is left to the caller, which
+ * knows whether the user is signed in and the navigator is ready.
+ */
+export function handleNotificationResponse(response: unknown, open: (path: string) => void): boolean {
+  const intent = notificationIntent(response);
+  if (!intent) return false;
+  if (intent.type !== "open" && intent.type !== "reply") {
+    void runQuickAction(intent);
+    return true;
+  }
+  if (handled.has(intent.key)) return true;
+  handled.add(intent.key);
+  open(intent.type === "reply" ? `/message/${intent.messageId}?action=reply` : `/message/${intent.messageId}`);
+  return true;
+}
+
+// Android delivers button presses to this task when the app is not running.
+// It must be defined at module load, before any screen renders.
+if (Platform.OS === "android") {
+  TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data }) => {
+    const intent = notificationIntent(data);
+    if (intent) await runQuickAction(intent);
+  });
+}
+
+/**
+ * Buttons under a mail notification. Two sets, because the user picks whether
+ * the middle one archives or deletes and the server names the set to use.
  */
 export async function setupNotificationCategoriesAsync(): Promise<void> {
   if (Platform.OS === "web") return;
+  const quiet = { opensAppToForeground: false, isAuthenticationRequired: true };
+  const buttons = (identifier: string, buttonTitle: string, isDestructive = false) => [
+    { identifier: "mark_read", buttonTitle: "Mark as read", options: quiet },
+    { identifier, buttonTitle, options: { ...quiet, isDestructive } },
+    { identifier: "reply", buttonTitle: "Reply", options: { opensAppToForeground: true } },
+  ];
   try {
-    await Notifications.setNotificationCategoryAsync(EMAIL_NOTIFICATION_CATEGORY, [
-      {
-        identifier: "mark_read",
-        buttonTitle: "Mark as Read",
-        options: {
-          opensAppToForeground: false,
-        },
-      },
-      {
-        identifier: "archive",
-        buttonTitle: "Archive",
-        options: {
-          opensAppToForeground: false,
-        },
-      },
-      {
-        identifier: "reply",
-        buttonTitle: "Reply",
-        options: {
-          opensAppToForeground: true,
-        },
-      },
-    ]);
+    await Notifications.setNotificationCategoryAsync("email_actions", buttons("archive", "Archive"));
+    await Notifications.setNotificationCategoryAsync("email_actions_trash", buttons("trash", "Delete", true));
   } catch (err) {
     console.warn("Could not configure notification category:", err);
   }
 }
 
-/**
- * Triggers a local rich notification for testing on simulator or device
- */
-export async function scheduleLocalRichNotification(
-  title: string,
-  body: string,
-  data?: Record<string, any>
-): Promise<string> {
-  await setupNotificationCategoriesAsync();
-  return await Notifications.scheduleNotificationAsync({
-    content: {
-      title,
-      body,
-      sound: "default",
-      categoryIdentifier: EMAIL_NOTIFICATION_CATEGORY,
-      data: {
-        ...(data || {}),
-        _contentAvailable: true,
-      },
-    },
-    trigger: null,
+/** Android sound is a property of the channel, so silent mail needs its own. */
+async function setupNotificationChannelsAsync(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  await Notifications.setNotificationChannelAsync("default", {
+    name: "New mail",
+    importance: Notifications.AndroidImportance.MAX,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: "#3B82F6",
+    sound: "default",
+  });
+  await Notifications.setNotificationChannelAsync("mail_silent", {
+    name: "New mail (silent)",
+    importance: Notifications.AndroidImportance.DEFAULT,
+    sound: null,
+    enableVibrate: false,
   });
 }
 
-/**
- * Handles actionable responses from rich notifications
- */
-export async function handleNotificationActionResponse(
-  response: Notifications.NotificationResponse,
-  navigate: (path: string) => void
-) {
-  const actionId = response.actionIdentifier;
-  const data = response.notification.request.content.data as any;
-  const messageId = data?.messageId;
-
-  if (actionId === "mark_read" && messageId) {
-    try {
-      await api.messages.update(messageId, { isRead: true });
-    } catch (e) {
-      console.error("Failed to mark message as read from notification:", e);
+/** Removes delivered notifications for mail the user has now seen. */
+export async function dismissMessageNotificationsAsync(messageId: string): Promise<void> {
+  try {
+    for (const shown of await Notifications.getPresentedNotificationsAsync()) {
+      if (shown.request.content.data?.messageId === messageId) {
+        await Notifications.dismissNotificationAsync(shown.request.identifier);
+      }
     }
-  } else if (actionId === "archive" && messageId) {
-    try {
-      await api.messages.batch([messageId], "archive");
-    } catch (e) {
-      console.error("Failed to archive message from notification:", e);
-    }
-  } else if (actionId === "reply" && messageId) {
-    navigate(`/compose?inReplyTo=${messageId}`);
-  } else if (messageId) {
-    navigate(`/message/${messageId}`);
+  } catch (error) {
+    console.warn("Could not clear notifications:", error);
   }
+}
+
+/** Keeps this device registered unless the user turned notifications off here. */
+export async function ensurePushRegistrationAsync(): Promise<void> {
+  if (await getPushOptOut()) return;
+  await registerForPushNotificationsAsync();
+}
+
+/** Shows a sample on this phone only, for when the server cannot reach it. */
+export async function showLocalSampleNotification(): Promise<void> {
+  await setupNotificationCategoriesAsync();
+  await setupNotificationChannelsAsync();
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: "OmniMail",
+      subtitle: "Test notification",
+      body: "New mail will look like this: sender, subject and the first lines of the message.",
+      sound: "default",
+      categoryIdentifier: "email_actions",
+      data: { type: "test" },
+    },
+    trigger: null,
+  });
 }
 
 export interface PushRegistrationResult {
@@ -117,22 +155,8 @@ export interface PushRegistrationResult {
  * and registers it with the OmniMail server.
  */
 export async function registerForPushNotificationsAsync(): Promise<PushRegistrationResult> {
-  if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("default", {
-      name: "Default OmniMail Channel",
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: "#3B82F6",
-      sound: "default",
-    });
-  }
-
-  if (!Device.isDevice) {
-    return {
-      granted: false,
-      error: "Must use physical device for push notifications (simulators lack APNs/FCM tokens)",
-    };
-  }
+  // Android 13 only shows the permission prompt once a channel exists.
+  await setupNotificationChannelsAsync();
 
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
@@ -146,6 +170,13 @@ export async function registerForPushNotificationsAsync(): Promise<PushRegistrat
     return {
       granted: false,
       error: "Push notification permissions not granted",
+    };
+  }
+
+  if (!Device.isDevice) {
+    return {
+      granted: false,
+      error: "Must use physical device for push notifications (simulators lack APNs/FCM tokens)",
     };
   }
 
@@ -197,17 +228,12 @@ export async function unregisterDevicePushTokenAsync(): Promise<void> {
   }
 }
 
-/**
- * Registers background notification task
- */
+/** Asks Android to run the task above for button presses. */
 export async function registerBackgroundNotificationTask(): Promise<void> {
+  if (Platform.OS !== "android") return;
   try {
-    // If Notifications.registerTaskAsync is available in native runtime:
-    if (typeof (Notifications as any).registerTaskAsync === "function") {
-      await (Notifications as any).registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
-    }
+    await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
   } catch (error) {
-    // Graceful fallback for web/unsupported runtimes
-    console.log("Background task registration skipped or not supported on this platform");
+    console.warn("Background notification task not registered:", error);
   }
 }

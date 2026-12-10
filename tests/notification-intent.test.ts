@@ -1,0 +1,36 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { notificationIntent, DEFAULT_ACTION } from "../src/services/notificationIntent.ts";
+
+const response = (actionIdentifier: string, content: Record<string, unknown>) => ({
+  actionIdentifier,
+  notification: { request: { identifier: "n1", content } },
+});
+
+test("a tap opens the message", () => {
+  assert.deepEqual(notificationIntent(response(DEFAULT_ACTION, { data: { messageId: "m1" } })), {
+    type: "open",
+    messageId: "m1",
+    notificationId: "n1",
+    key: `n1:${DEFAULT_ACTION}`,
+  });
+});
+
+test("each action button maps to its action", () => {
+  for (const action of ["reply", "mark_read", "archive", "trash"]) {
+    assert.equal(notificationIntent(response(action, { data: { messageId: "m1" } }))?.type, action);
+  }
+});
+
+test("a background task payload carries the data as a JSON string", () => {
+  const intent = notificationIntent(response("archive", { dataString: '{"messageId":"m2"}' }));
+  assert.equal(intent?.messageId, "m2");
+});
+
+test("test pushes, unknown actions and broken payloads do nothing", () => {
+  assert.equal(notificationIntent(response(DEFAULT_ACTION, { data: { type: "test" } })), null);
+  assert.equal(notificationIntent(response("dance", { data: { messageId: "m1" } })), null);
+  assert.equal(notificationIntent(response("archive", { dataString: "{nope" })), null);
+  assert.equal(notificationIntent(null), null);
+  assert.equal(notificationIntent({ data: {} }), null);
+});

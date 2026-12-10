@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -50,6 +50,7 @@ import { contentSecurityPolicy, linkAction, stripActiveContent } from "../../src
 import { safeFileName } from "../../src/services/files";
 import { useTheme } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
+import { dismissMessageNotificationsAsync } from "../../src/services/notifications";
 import { api } from "../../src/services/api";
 import { runAction } from "../../src/services/feedback";
 import { getServerUrl, getAuthToken } from "../../src/services/storage";
@@ -59,7 +60,7 @@ import { MessageDetail, MailAccount, TranslationResult } from "../../src/types";
 import { Spacing, Typography } from "../../src/constants/theme";
 
 export default function MessageDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, action } = useLocalSearchParams<{ id: string; action?: string }>();
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { user } = useAuth();
@@ -190,6 +191,7 @@ export default function MessageDetailScreen() {
       setWebViewHeight(300);
       setLoadRemoteImages(false);
       const res = await api.messages.get(msgId);
+      void dismissMessageNotificationsAsync(msgId);
       setMessage(res.message);
       setThread(res.thread || [res.message]);
 
@@ -724,6 +726,14 @@ export default function MessageDetailScreen() {
       </html>
     `;
   };
+
+  // "Reply" on a notification lands here; start the reply once the mail is loaded.
+  const repliedFromNotification = useRef(false);
+  useEffect(() => {
+    if (action !== "reply" || message?.id !== id || repliedFromNotification.current) return;
+    repliedFromNotification.current = true;
+    handleReply();
+  }, [action, id, message]);
 
   if (loading) {
     return (
