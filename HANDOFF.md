@@ -950,3 +950,18 @@ Expo Router's `ContextNavigator` when reopening after Android killed the process
 
 Not built: mail rules, block sender, labels, web push with no tab open, sender avatar in
 notifications, inline quick reply.
+
+## TestFlight internal testers (2026-12-10)
+
+The `testflight-internal` job in `deploy.yml` runs after each iOS upload. It
+waits for Apple to process the build (up to 45 minutes), adds it to the internal
+group, and fails unless Apple reports `IN_BETA_TESTING`. Run it by hand with
+`node scripts/testflight-internal.ts <buildNumber>` and the three
+`APP_STORE_CONNECT_API_KEY_*` variables set.
+
+The inline step it replaces never worked: it added the build while Apple was
+still processing it, got 422, and `continue-on-error` hid the failure. Unlike
+that step, the job never removes older builds from the group.
+
+Android builds from CI go to the Play `internal` track
+(`vars.PLAY_STORE_TRACK` is unset), not to production.
