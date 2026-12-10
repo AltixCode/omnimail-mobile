@@ -46,3 +46,9 @@ test("the app icon badge counts unread inbox mail of accounts that notify", () =
   assert.equal(unreadInboxCount(accounts, ["muted"]), 5);
   assert.equal(unreadInboxCount([], []), 0);
 });
+
+test("no sound is named 'default': Android reads that as a missing custom file", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../src/services/notifications.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /sound:\s*"default"/);
+});

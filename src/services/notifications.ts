@@ -99,7 +99,6 @@ async function setupNotificationChannelsAsync(): Promise<void> {
     importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
     lightColor: "#3B82F6",
-    sound: "default",
   });
   await Notifications.setNotificationChannelAsync("mail_silent", {
     name: "New mail (silent)",
@@ -148,7 +147,7 @@ export async function showLocalSampleNotification(): Promise<void> {
       title: "OmniMail",
       subtitle: "Test notification",
       body: "New mail will look like this: sender, subject and the first lines of the message.",
-      sound: "default",
+      sound: true,
       categoryIdentifier: "email_actions",
       data: { type: "test" },
     },
