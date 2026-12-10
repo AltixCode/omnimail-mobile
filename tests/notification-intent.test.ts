@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { notificationIntent, unreadInboxCount, DEFAULT_ACTION } from "../src/services/notificationIntent.ts";
+import { notificationIntent, unreadInboxCount, badgeCountToApply, DEFAULT_ACTION } from "../src/services/notificationIntent.ts";
 
 const response = (actionIdentifier: string, content: Record<string, unknown>) => ({
   actionIdentifier,
@@ -51,4 +51,10 @@ test("no sound is named 'default': Android reads that as a missing custom file",
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src/services/notifications.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /sound:\s*"default"/);
+});
+
+test("a zero badge is never set on Android: it would clear every notification", () => {
+  assert.equal(badgeCountToApply("android", 0), null);
+  assert.equal(badgeCountToApply("android", 3), 3);
+  assert.equal(badgeCountToApply("ios", 0), 0);
 });

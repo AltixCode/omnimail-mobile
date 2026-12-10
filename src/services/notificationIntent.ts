@@ -53,3 +53,11 @@ export function unreadInboxCount(
     .filter((folder) => folder.specialUse === "\\Inbox" || folder.path === "INBOX")
     .reduce((total, folder) => total + folder.unreadCount, 0);
 }
+
+/**
+ * The icon badge to set, or null to leave it alone. expo-notifications answers
+ * a zero badge on Android by cancelling every delivered notification.
+ */
+export function badgeCountToApply(platform: string, unread: number): number | null {
+  return platform === "android" && unread === 0 ? null : unread;
+}

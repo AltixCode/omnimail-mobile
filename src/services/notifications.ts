@@ -6,7 +6,7 @@ import Constants from "expo-constants";
 import { api } from "./api";
 import { getDeviceToken, setDeviceToken, getPushOptOut, getCachedPreferences } from "./storage";
 import { parsePreferences } from "./preferences";
-import { notificationIntent, unreadInboxCount, NotificationIntent } from "./notificationIntent";
+import { notificationIntent, unreadInboxCount, badgeCountToApply, NotificationIntent } from "./notificationIntent";
 
 export const BACKGROUND_NOTIFICATION_TASK = "BACKGROUND-NOTIFICATION-TASK";
 
@@ -126,7 +126,8 @@ export async function syncBadgeAsync(): Promise<void> {
   try {
     const [{ accounts }, cached] = await Promise.all([api.accounts.list(), getCachedPreferences()]);
     const preferences = parsePreferences(cached);
-    await Notifications.setBadgeCountAsync(unreadInboxCount(accounts || [], preferences.mutedAccountIds));
+    const count = badgeCountToApply(Platform.OS, unreadInboxCount(accounts || [], preferences.mutedAccountIds));
+    if (count !== null) await Notifications.setBadgeCountAsync(count);
   } catch (error) {
     console.warn("Could not update the badge:", error);
   }
