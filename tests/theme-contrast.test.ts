@@ -26,3 +26,10 @@ for (const scheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("selected chips are readable: primary text on the primary tint", () => {
+  for (const scheme of ["light", "dark"] as const) {
+    const ratio = contrast(Colors[scheme].primary, Colors[scheme].primaryLight);
+    assert.ok(ratio >= 4.5, `${scheme} primary on primaryLight: ${ratio.toFixed(2)}`);
+  }
+});
