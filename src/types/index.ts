@@ -14,6 +14,7 @@ export interface MailAccount {
   calendarSyncActive?: boolean;
   syncStatus?: string | null;
   lastSyncAt?: string | null;
+  signature?: string | null;
   folders?: Folder[];
   hasCaldav?: boolean;
 }
@@ -54,6 +55,7 @@ export interface MessageListItem {
   isStarred: boolean;
   hasAttachments: boolean;
   hasCalendarInvite?: boolean;
+  snoozedUntil?: string | null;
   isScheduled?: boolean;
   scheduledId?: string;
   scheduledAt?: string;
@@ -75,6 +77,8 @@ export interface MessageDetail extends MessageListItem {
   bccAddresses?: string | null;
   replyTo?: string | null;
   flags?: string;
+  /** From the List-Unsubscribe header; https or mailto only. */
+  unsubscribe?: { url?: string; mailto?: string } | null;
   account?: {
     id: string;
     userId: string;

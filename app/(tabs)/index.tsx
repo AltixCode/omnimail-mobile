@@ -36,22 +36,40 @@ import {
   FolderInput,
   Clock,
   FileText,
+  AlarmClock,
+  CheckCheck,
 } from "lucide-react-native";
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme } from "../../src/context/ThemeContext";
 import { api } from "../../src/services/api";
 import { runAction } from "../../src/services/feedback";
 import { addStoredContacts } from "../../src/services/storage";
+import {
+  appendPage,
+  createLatestOnly,
+  mergeRefreshedPage,
+  restoreItem,
+  syncInBackground,
+} from "../../src/services/inbox";
 import { MessageListItem, MailAccount, Folder } from "../../src/types";
-import { SwipeableMessageRow } from "../../src/components/SwipeableMessageRow";
+import {
+  SwipeableMessageRow,
+  RowActions,
+} from "../../src/components/SwipeableMessageRow";
 import { EmptyState } from "../../src/components/EmptyState";
+import { ActionSheet, Sheet, snoozeSheet } from "../../src/components/ActionSheet";
+import { usePreferences } from "../../src/context/PreferencesContext";
+import type { SwipeSpec } from "../../src/services/swipe";
 import { AddAccountModal } from "../../src/components/AddAccountModal";
 import { MoveFolderModal } from "../../src/components/MoveFolderModal";
 import { Spacing, Typography } from "../../src/constants/theme";
 
+const PAGE_SIZE = 30;
+
 const FOLDERS = [
   { id: "inbox", label: "Inbox", icon: Inbox },
   { id: "starred", label: "Starred", icon: Star },
+  { id: "snoozed", label: "Snoozed", icon: AlarmClock },
   { id: "sent", label: "Sent", icon: Send },
   { id: "drafts", label: "Drafts", icon: FileText },
   { id: "scheduled", label: "Scheduled", icon: Clock },
@@ -65,6 +83,7 @@ export default function InboxScreen() {
   const router = useRouter();
   const { isAuthenticated, user } = useAuth();
   const { colors } = useTheme();
+  const { preferences } = usePreferences();
 
   // State
   const [messages, setMessages] = useState<MessageListItem[]>([]);
@@ -83,6 +102,7 @@ export default function InboxScreen() {
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState<boolean>(false);
 
   // Filter Modals
   const [accountModalVisible, setAccountModalVisible] = useState(false);
@@ -97,6 +117,7 @@ export default function InboxScreen() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchLoading, setBatchLoading] = useState(false);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
 
   // Search debounce
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -130,30 +151,44 @@ export default function InboxScreen() {
     }
   }, []);
 
-  // Fetch messages whenever filters change
+  // Fetch messages whenever filters change. "quiet" updates the list in place
+  // (focus, refresh, after a sync) and keeps already loaded pages.
+  const latestRequest = useRef(createLatestOnly()).current;
+  const loadingMoreRef = useRef(false);
+
   const fetchMessages = useCallback(
-    async (pageToFetch: number, isRefresh: boolean = false) => {
+    async (pageToFetch: number, quiet: boolean = false) => {
+      const isMore = pageToFetch > 1;
+      if (isMore && loadingMoreRef.current) return;
+      const isCurrent = latestRequest();
       try {
-        if (pageToFetch === 1) {
-          if (!isRefresh) setLoadingInitial(true);
-        } else {
+        if (isMore) {
+          loadingMoreRef.current = true;
           setLoadingMore(true);
+        } else if (!quiet) {
+          setLoadingInitial(true);
         }
         setError(null);
 
         const res = await api.messages.list({
           page: pageToFetch,
-          limit: 30,
+          limit: PAGE_SIZE,
           view: selectedView,
           accountId: selectedAccountId || undefined,
           unreadOnly: unreadOnly || undefined,
           query: debouncedQuery || undefined,
         });
+        // A newer request (other folder, search or filter) has taken over.
+        if (!isCurrent()) return;
 
-        if (pageToFetch === 1) {
-          setMessages(res.messages);
+        if (isMore) {
+          setMessages((prev) => appendPage(prev, res.messages));
+          setPage(pageToFetch);
+        } else if (quiet) {
+          setMessages((prev) => mergeRefreshedPage(prev, res.messages, PAGE_SIZE));
         } else {
-          setMessages((prev) => [...prev, ...res.messages]);
+          setMessages(res.messages);
+          setPage(1);
         }
 
         if (res.messages && res.messages.length > 0) {
@@ -183,24 +218,34 @@ export default function InboxScreen() {
           }
         }
 
-        setHasMore(pageToFetch < res.pagination.totalPages);
-        setPage(pageToFetch);
+        // A quiet first-page reload must not forget how far we have paged.
+        if (isMore || !quiet) setHasMore(pageToFetch < res.pagination.totalPages);
       } catch (err: any) {
-        console.error("Error fetching messages:", err);
+        if (!isCurrent()) return;
+        console.warn("Error fetching messages:", err);
         setError(err.message || "Failed to load messages");
       } finally {
-        setLoadingInitial(false);
-        setLoadingMore(false);
-        setRefreshing(false);
+        if (isMore) {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        } else if (isCurrent()) {
+          setLoadingInitial(false);
+        }
       }
     },
-    [selectedView, selectedAccountId, unreadOnly, debouncedQuery],
+    [selectedView, selectedAccountId, unreadOnly, debouncedQuery, latestRequest],
   );
+
+  // The screen's current fetcher, for async work that outlives a filter change.
+  const fetchRef = useRef(fetchMessages);
+  fetchRef.current = fetchMessages;
 
   const hasMountedInboxRef = useRef(false);
 
   useEffect(() => {
     if (isAuthenticated) {
+      setSelectedIds(new Set());
+      setSelectMode(false);
       fetchMessages(1);
     }
   }, [fetchMessages, isAuthenticated]);
@@ -217,25 +262,51 @@ export default function InboxScreen() {
     }, [isAuthenticated, loadAccounts, fetchMessages]),
   );
 
-  const handleRefresh = async () => {
+  const syncRunning = useRef(false);
+
+  // The server sync can take minutes on a slow mailbox, so the spinner only
+  // covers reloading what is stored; the sync carries on under a status line.
+  const runSync = useCallback(async () => {
+    if (syncRunning.current) return;
+    syncRunning.current = true;
+    const accountId = selectedAccountId || undefined;
+    try {
+      await runAction({
+        label: "Sync mail",
+        success: null,
+        accountId: accountId ?? null,
+        retryDelaysMs: [],
+        run: () =>
+          syncInBackground({
+            trigger: () => api.sync.trigger({ accountId, waitMs: 3000 }),
+            status: () => api.sync.status(accountId),
+            reload: () => fetchRef.current(1, true),
+            onSyncing: setSyncing,
+          }),
+      });
+    } finally {
+      syncRunning.current = false;
+    }
+  }, [selectedAccountId]);
+
+  const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    // Shows only failures (with Retry); a pull-to-refresh that works needs no toast.
-    await runAction({
-      label: "Sync mail",
-      success: null,
-      accountId: selectedAccountId || null,
-      retryDelaysMs: [2000],
-      run: () => api.sync.trigger(selectedAccountId || undefined),
-      onRetrySuccess: () => void fetchMessages(1, true),
-    });
-    await fetchMessages(1, true);
-  };
+    void runSync();
+    try {
+      await Promise.all([fetchRef.current(1, true), loadAccounts()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [runSync, loadAccounts]);
 
   const handleLoadMore = () => {
-    if (!loadingMore && hasMore && !loadingInitial) {
+    if (!loadingMoreRef.current && hasMore && !loadingInitial) {
       fetchMessages(page + 1);
     }
   };
+
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   // Star/Unstar toggle
   const handleToggleStar = async (item: MessageListItem) => {
@@ -257,30 +328,119 @@ export default function InboxScreen() {
     });
   };
 
-  // Swipe-to-archive / swipe-to-delete on a single message
-  const handleArchiveOne = async (id: string) => {
-    const snapshot = messages;
-    setMessages((prev) => prev.filter((m) => m.id !== id));
+  // In Trash, "delete" removes mail for good, so it always asks.
+  const confirmsDelete = preferences.confirmDelete || selectedView === "trash";
+
+  const confirmDelete = (count: number, run: () => void) => {
+    if (!confirmsDelete) {
+      run();
+      return;
+    }
+    const noun = count === 1 ? "this message" : `${count} messages`;
+    const forever = selectedView === "trash";
+    Alert.alert(
+      forever ? `Delete ${noun} forever?` : `Move ${noun} to Trash?`,
+      forever ? "This cannot be undone." : undefined,
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: run },
+      ],
+    );
+  };
+
+  // One message leaving the list (archive, trash, spam, snooze, inbox).
+  const removeOne = async (
+    id: string,
+    action: "archive" | "trash" | "spam" | "inbox" | "snooze" | "unsnooze",
+    until?: Date,
+  ) => {
+    const index = messagesRef.current.findIndex((m) => m.id === id);
+    const item = messagesRef.current[index];
+    const remove = () => setMessages((prev) => prev.filter((m) => m.id !== id));
+    const [label, success] = {
+      archive: ["Archive", "Archived"],
+      trash: ["Delete", selectedView === "trash" ? "Deleted forever" : "Moved to Trash"],
+      spam: ["Report spam", "Reported as spam"],
+      inbox: ["Move to Inbox", "Moved to Inbox"],
+      snooze: ["Snooze", "Snoozed"],
+      unsnooze: ["Unsnooze", "Back in the inbox"],
+    }[action] as [string, string];
+    remove();
     await runAction({
-      label: "Archive",
-      success: "Archived",
-      run: () => api.messages.batch([id], "archive"),
-      onFinalFailure: () => setMessages(snapshot),
-      onRetrySuccess: () => setMessages((prev) => prev.filter((m) => m.id !== id)),
+      label,
+      success,
+      accountId: item?.accountId,
+      run: () => api.messages.batch([id], action, undefined, until?.toISOString()),
+      onFinalFailure: () => {
+        if (item) setMessages((prev) => restoreItem(prev, item, index));
+      },
+      onRetrySuccess: remove,
     });
   };
 
-  const handleDeleteOne = async (id: string) => {
-    const snapshot = messages;
-    setMessages((prev) => prev.filter((m) => m.id !== id));
+  const handleDeleteOne = (id: string) => confirmDelete(1, () => removeOne(id, "trash"));
+
+  const setRead = async (item: MessageListItem, isRead: boolean) => {
+    const apply = (value: boolean) =>
+      setMessages((prev) => prev.map((m) => (m.id === item.id ? { ...m, isRead: value } : m)));
+    apply(isRead);
     await runAction({
-      label: "Delete",
-      success: "Moved to Trash",
-      run: () => api.messages.batch([id], "delete"),
-      onFinalFailure: () => setMessages(snapshot),
-      onRetrySuccess: () => setMessages((prev) => prev.filter((m) => m.id !== id)),
+      label: isRead ? "Mark read" : "Mark unread",
+      success: isRead ? "Marked read" : "Marked unread",
+      accountId: item.accountId,
+      run: () => api.messages.update(item.id, { isRead }),
+      onFinalFailure: () => apply(!isRead),
+      onRetrySuccess: () => apply(isRead),
     });
   };
+
+  const handleSwipe = (action: SwipeSpec["action"], item: MessageListItem) => {
+    switch (action) {
+      case "archive":
+      case "spam":
+        removeOne(item.id, action);
+        break;
+      case "trash":
+        handleDeleteOne(item.id);
+        break;
+      case "read":
+        setRead(item, !item.isRead);
+        break;
+      case "star":
+        handleToggleStar(item);
+        break;
+      case "snooze":
+        offerSnooze(item.id);
+        break;
+    }
+  };
+
+  const offerSnooze = (id: string) => setSheet(snoozeSheet((until) => removeOne(id, "snooze", until)));
+
+  // "Mark all read" and "Empty" act on the whole folder, not just what is loaded.
+  const runViewAction = async (action: "mark-read" | "delete") => {
+    const done = () => {
+      fetchRef.current(1);
+      loadAccounts();
+    };
+    const ok = await runAction({
+      label: action === "delete" ? `Empty ${selectedView}` : "Mark all as read",
+      success: action === "delete" ? "Emptied" : "All marked as read",
+      run: () => api.messages.viewAction(action, selectedView, selectedAccountId || undefined),
+      onRetrySuccess: done,
+    });
+    if (ok !== undefined) done();
+  };
+
+  const confirmEmpty = () =>
+    Alert.alert(
+      `Empty ${selectedView === "trash" ? "Trash" : "Spam"}?`,
+      "Every message in it is deleted for good. This cannot be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Empty", style: "destructive", onPress: () => runViewAction("delete") },
+      ],
+    );
 
   // Batch selection mode
   const toggleSelectMode = () => {
@@ -301,7 +461,7 @@ export default function InboxScreen() {
   };
 
   const handleBatchAction = async (
-    action: "archive" | "delete" | "mark-read" | "inbox" | "spam",
+    action: "archive" | "trash" | "mark-read" | "inbox" | "spam",
   ) => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
@@ -315,7 +475,7 @@ export default function InboxScreen() {
       setSelectedIds(new Set());
       setSelectMode(false);
     };
-    const verb = { archive: "Archive", delete: "Delete", "mark-read": "Mark read", inbox: "Move to Inbox", spam: "Report spam" }[action];
+    const verb = { archive: "Archive", trash: "Delete", "mark-read": "Mark read", inbox: "Move to Inbox", spam: "Report spam" }[action];
     try {
       setBatchLoading(true);
       const ok = await runAction({
@@ -358,94 +518,106 @@ export default function InboxScreen() {
     }
   };
 
+  const cancelScheduled = (item: MessageListItem) => {
+    Alert.alert("Cancel this scheduled message?", "It will not be sent.", [
+      { text: "Keep", style: "cancel" },
+      {
+        text: "Cancel send",
+        style: "destructive",
+        onPress: async () => {
+          const apply = () => setMessages((prev) => prev.filter((m) => m.id !== item.id));
+          const ok = await runAction({
+            label: "Cancel scheduled send",
+            success: "Scheduled send cancelled",
+            accountId: item.accountId,
+            run: () => api.messages.delete(item.id),
+            onRetrySuccess: apply,
+          });
+          if (ok !== undefined) apply();
+        },
+      },
+    ]);
+  };
+
   const handleRowLongPress = (item: MessageListItem) => {
-    Alert.alert(
-      item.subject || "(No Subject)",
-      `From: ${item.fromName || item.fromAddress}`,
-      [
+    if (item.isScheduled) {
+      cancelScheduled(item);
+      return;
+    }
+    const inSpam = selectedView === "spam";
+    setSheet({
+      title: item.subject || "(No Subject)",
+      subtitle: `From: ${item.fromName || item.fromAddress}`,
+      items: [
+        { label: item.isRead ? "Mark as unread" : "Mark as read", onPress: () => setRead(item, !item.isRead) },
+        selectedView === "snoozed"
+          ? { label: "Unsnooze", onPress: () => removeOne(item.id, "unsnooze") }
+          : { label: "Snooze…", keepOpen: true, onPress: () => offerSnooze(item.id) },
+        { label: "Archive", onPress: () => removeOne(item.id, "archive") },
         {
-          text: "Move to Folder...",
+          label: "Move to folder…",
           onPress: () => {
             setTargetMessageIdsForMove([item.id]);
             setMoveModalVisible(true);
           },
         },
-        selectedView === "spam"
-          ? {
-              text: "Not Spam (Move to Inbox)",
-              onPress: async () => {
-                const apply = () => {
-                  setMessages((prev) => prev.filter((m) => m.id !== item.id));
-                  loadAccounts();
-                };
-                try {
-                  setBatchLoading(true);
-                  const ok = await runAction({
-                    label: "Not spam",
-                    success: "Moved to Inbox",
-                    accountId: item.accountId,
-                    run: () => api.messages.batch([item.id], "inbox"),
-                    onRetrySuccess: apply,
-                  });
-                  if (ok !== undefined) apply();
-                } finally {
-                  setBatchLoading(false);
-                }
-              },
-            }
-          : {
-              text: "Report Spam",
-              onPress: async () => {
-                const apply = () => {
-                  setMessages((prev) => prev.filter((m) => m.id !== item.id));
-                  loadAccounts();
-                };
-                try {
-                  setBatchLoading(true);
-                  const ok = await runAction({
-                    label: "Report spam",
-                    success: "Reported as spam",
-                    accountId: item.accountId,
-                    run: () => api.messages.batch([item.id], "spam"),
-                    onRetrySuccess: apply,
-                  });
-                  if (ok !== undefined) apply();
-                } finally {
-                  setBatchLoading(false);
-                }
-              },
-            },
+        inSpam
+          ? { label: "Not spam", onPress: () => removeOne(item.id, "inbox") }
+          : { label: "Report spam", onPress: () => removeOne(item.id, "spam") },
         {
-          text: item.isRead ? "Mark as Unread" : "Mark as Read",
-          onPress: async () => {
-            const apply = () =>
-              setMessages((prev) => prev.map((m) => (m.id === item.id ? { ...m, isRead: !item.isRead } : m)));
-            const ok = await runAction({
-              label: item.isRead ? "Mark unread" : "Mark read",
-              success: item.isRead ? "Marked unread" : "Marked read",
-              accountId: item.accountId,
-              run: () => api.messages.update(item.id, { isRead: !item.isRead }),
-              onRetrySuccess: apply,
-            });
-            if (ok !== undefined) apply();
-          },
-        },
-        {
-          text: "Select Messages",
+          label: "Select messages",
           onPress: () => {
             setSelectMode(true);
             setSelectedIds(new Set([item.id]));
           },
         },
         {
-          text: "Delete",
-          style: "destructive",
+          label: selectedView === "trash" ? "Delete forever" : "Delete",
+          destructive: true,
           onPress: () => handleDeleteOne(item.id),
         },
-        { text: "Cancel", style: "cancel" },
       ],
-    );
+    });
   };
+
+  const openMessage = (item: MessageListItem) => {
+    if (selectedView === "drafts" || item.folder?.specialUse === "\\Drafts") {
+      router.push(`/compose?draftId=${item.id}`);
+    } else {
+      router.push(`/message/${item.id}`);
+    }
+  };
+
+  // Rows are memoised, so they get one stable set of actions that always calls
+  // the current handlers.
+  const handlers = useRef<RowActions>(null!);
+  handlers.current = {
+    open: openMessage,
+    longPress: handleRowLongPress,
+    toggleStar: handleToggleStar,
+    toggleSelect: toggleSelected,
+    swipe: handleSwipe,
+  };
+  const rowActions = useRef<RowActions>({
+    open: (m) => handlers.current.open(m),
+    longPress: (m) => handlers.current.longPress(m),
+    toggleStar: (m) => handlers.current.toggleStar(m),
+    toggleSelect: (id) => handlers.current.toggleSelect(id),
+    swipe: (action, m) => handlers.current.swipe(action, m),
+  }).current;
+
+  const renderRow = useCallback(
+    ({ item }: { item: MessageListItem }) => (
+      <SwipeableMessageRow
+        message={item}
+        selectMode={selectMode}
+        selected={selectedIds.has(item.id)}
+        confirmsDelete={confirmsDelete}
+        actions={rowActions}
+      />
+    ),
+    [selectMode, selectedIds, confirmsDelete, rowActions],
+  );
 
   const getAccountLabel = () => {
     if (!selectedAccountId) return "All Inboxes";
@@ -581,6 +753,18 @@ export default function InboxScreen() {
         </View>
       </View>
 
+      {syncing && (
+        <View
+          style={[styles.syncBar, { backgroundColor: colors.surfaceHighlight }]}
+          accessibilityLiveRegion="polite"
+        >
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={[styles.syncText, { color: colors.textSecondary }]}>
+            Checking for new mail…
+          </Text>
+        </View>
+      )}
+
       {/* Network / Error Notice */}
       {error && (
         <View
@@ -605,6 +789,32 @@ export default function InboxScreen() {
         </View>
       )}
 
+      {/* Whole-folder actions */}
+      {!loadingInitial && !selectMode && !debouncedQuery && messages.length > 0 &&
+        ["inbox", "archive", "spam", "trash", "all"].includes(selectedView) &&
+        (messages.some((m) => !m.isRead) || selectedView === "spam" || selectedView === "trash") && (
+          <View style={styles.viewActions}>
+            {messages.some((m) => !m.isRead) && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={styles.viewAction}
+                onPress={() => runViewAction("mark-read")}
+              >
+                <CheckCheck size={16} color={colors.primary} />
+                <Text style={[styles.viewActionText, { color: colors.primary }]}>Mark all read</Text>
+              </TouchableOpacity>
+            )}
+            {(selectedView === "spam" || selectedView === "trash") && (
+              <TouchableOpacity accessibilityRole="button" style={styles.viewAction} onPress={confirmEmpty}>
+                <Trash2 size={16} color={colors.danger} />
+                <Text style={[styles.viewActionText, { color: colors.danger }]}>
+                  Empty {selectedView === "trash" ? "Trash" : "Spam"}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
       {/* Message List */}
       {loadingInitial ? (
         <View style={styles.loadingContainer}>
@@ -617,25 +827,10 @@ export default function InboxScreen() {
         <FlatList
           data={messages}
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <SwipeableMessageRow
-              message={item}
-              selectMode={selectMode}
-              selected={selectedIds.has(item.id)}
-              onPress={() => {
-                if (selectedView === "drafts" || item.folder?.specialUse === "\\Drafts") {
-                  router.push(`/compose?draftId=${item.id}`);
-                } else {
-                  router.push(`/message/${item.id}`);
-                }
-              }}
-              onLongPress={() => handleRowLongPress(item)}
-              onToggleStar={() => handleToggleStar(item)}
-              onToggleSelect={() => toggleSelected(item.id)}
-              onArchive={() => handleArchiveOne(item.id)}
-              onDelete={() => handleDeleteOne(item.id)}
-            />
-          )}
+          renderItem={renderRow}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={11}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -836,7 +1031,7 @@ export default function InboxScreen() {
           <TouchableOpacity
             style={styles.batchBtn}
             disabled={batchLoading || selectedIds.size === 0}
-            onPress={() => handleBatchAction("delete")}
+            onPress={() => confirmDelete(selectedIds.size, () => handleBatchAction("trash"))}
           >
             <Trash2
               size={18}
@@ -865,6 +1060,8 @@ export default function InboxScreen() {
           </TouchableOpacity>
         </View>
       )}
+
+      <ActionSheet sheet={sheet} onClose={() => setSheet(null)} />
 
       {/* Account Selector Modal */}
       <Modal
@@ -1189,6 +1386,32 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: Typography.sizes.sm,
     paddingVertical: 4,
+  },
+  viewActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: Spacing.lg,
+    paddingHorizontal: Spacing.md,
+  },
+  viewAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 44,
+  },
+  viewActionText: {
+    fontSize: Typography.sizes.sm,
+    fontWeight: Typography.weights.semibold,
+  },
+  syncBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 6,
+  },
+  syncText: {
+    fontSize: 13,
   },
   errorBar: {
     flexDirection: "row",

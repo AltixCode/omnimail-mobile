@@ -1,5 +1,6 @@
 import { api, type SendResult } from "./api";
 import { runAction, toast, newClientSendId } from "./feedback";
+import { holdSend } from "./heldSend";
 
 type SendPayload = Parameters<typeof api.messages.send>[0];
 
@@ -11,11 +12,17 @@ type SendPayload = Parameters<typeof api.messages.send>[0];
  */
 export async function sendWithFeedback(
   payload: SendPayload,
-  opts: { clientSendId?: string; scheduled?: boolean; onRetrySuccess?: (r: SendResult) => void } = {},
+  opts: {
+    clientSendId?: string;
+    scheduled?: boolean;
+    onRetrySuccess?: (r: SendResult) => void;
+    /** Undo was pressed; the message is back as this draft. */
+    onUndone?: (draftId: string) => void;
+  } = {},
 ): Promise<SendResult | undefined> {
   const clientSendId = opts.clientSendId ?? newClientSendId();
   const subject = payload.subject || "(no subject)";
-  return runAction<SendResult>({
+  const result = await runAction<SendResult>({
     label: opts.scheduled ? "Schedule message" : "Send message",
     loading: opts.scheduled ? "Scheduling…" : `Sending "${truncate(subject)}"…`,
     accountId: payload.accountId,
@@ -23,6 +30,8 @@ export async function sendWithFeedback(
     onRetrySuccess: opts.onRetrySuccess,
     run: () => api.messages.send({ ...payload, clientSendId }),
     success: (res) => {
+      // The held-send toast below takes over.
+      if (res.undoable) return null;
       if (res.scheduled) {
         return res.scheduledAt ? `Scheduled for ${new Date(res.scheduledAt).toLocaleString()}` : "Message scheduled";
       }
@@ -40,6 +49,21 @@ export async function sendWithFeedback(
     successDescription: (res) =>
       res.scheduled ? undefined : res.sentCopy?.serverCopy === "appended" ? "Saved to Sent on your mail server" : "Saved to Sent",
   });
+  if (result?.undoable && result.scheduledId) {
+    const id = result.scheduledId;
+    holdSend({
+      id,
+      seconds: result.undoSeconds ?? 5,
+      subject,
+      undo: () => api.messages.scheduled.undo(id),
+      status: async () => {
+        const { message } = await api.messages.scheduled.get(id);
+        return message as unknown as { status: string; error?: string | null };
+      },
+      onUndone: opts.onUndone,
+    });
+  }
+  return result;
 }
 
 function truncate(s: string, n = 36) {

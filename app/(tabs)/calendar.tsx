@@ -48,6 +48,8 @@ import * as FileSystem from "expo-file-system";
 import { useAuth } from "../../src/context/AuthContext";
 import { useTheme } from "../../src/context/ThemeContext";
 import { api } from "../../src/services/api";
+import { syncInBackground } from "../../src/services/inbox";
+import { runAction } from "../../src/services/feedback";
 import { Calendar, CalendarEvent } from "../../src/types";
 import { EmptyState } from "../../src/components/EmptyState";
 import { Input } from "../../src/components/Input";
@@ -124,12 +126,32 @@ export default function CalendarScreen() {
     }, [fetchCalendarData, isAuthenticated]),
   );
 
+  const [syncing, setSyncing] = useState(false);
+  const syncRunning = useRef(false);
+  // The current fetcher, for a sync that outlives a calendar switch.
+  const fetchRef = useRef(fetchCalendarData);
+  fetchRef.current = fetchCalendarData;
+
+  // A calendar server can be slow, so the spinner only covers reloading what is
+  // stored; the sync carries on under a status line.
   const handleRefresh = async () => {
     setRefreshing(true);
-    try {
-      await api.sync.trigger({ calendarOnly: true });
-    } catch (err) {
-      console.warn("Calendar sync trigger warning:", err);
+    if (!syncRunning.current) {
+      syncRunning.current = true;
+      void runAction({
+        label: "Sync calendars",
+        success: null,
+        retryDelaysMs: [],
+        run: () =>
+          syncInBackground({
+            trigger: () => api.sync.trigger({ calendarOnly: true, waitMs: 3000 }),
+            status: () => api.sync.status(),
+            reload: () => fetchRef.current(true),
+            onSyncing: setSyncing,
+          }),
+      }).finally(() => {
+        syncRunning.current = false;
+      });
     }
     await fetchCalendarData(true);
   };
@@ -488,6 +510,16 @@ export default function CalendarScreen() {
       )}
 
       {/* Error state */}
+      {syncing && (
+        <View
+          style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 6, backgroundColor: colors.surfaceHighlight }}
+          accessibilityLiveRegion="polite"
+        >
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={{ fontSize: 13, color: colors.textSecondary }}>Syncing calendars…</Text>
+        </View>
+      )}
+
       {error && (
         <View
           style={[styles.errorBar, { backgroundColor: colors.dangerLight }]}

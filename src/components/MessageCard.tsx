@@ -17,6 +17,8 @@ import {
   Clock,
 } from "lucide-react-native";
 import { useTheme } from "../context/ThemeContext";
+import { usePreferences } from "../context/PreferencesContext";
+import type { SwipeSpec } from "../services/swipe";
 import { MessageListItem } from "../types";
 import { Spacing, Typography } from "../constants/theme";
 
@@ -30,6 +32,9 @@ interface MessageCardProps {
   onDelete?: () => void;
   selectMode?: boolean;
   selected?: boolean;
+  /** Offered to screen readers, which cannot perform the swipe itself. */
+  swipeActions?: SwipeSpec[];
+  onSwipeAction?: (action: SwipeSpec["action"]) => void;
 }
 
 export function MessageCard({
@@ -39,8 +44,16 @@ export function MessageCard({
   onToggleStar,
   selectMode,
   selected,
+  swipeActions = [],
+  onSwipeAction,
 }: MessageCardProps) {
   const { colors } = useTheme();
+  const { preferences } = usePreferences();
+  const compact = preferences.density === "compact";
+  const snoozedUntil =
+    message.snoozedUntil && new Date(message.snoozedUntil).getTime() > Date.now()
+      ? message.snoozedUntil
+      : null;
 
   const formatDate = (dateStr: string) => {
     try {
@@ -75,8 +88,13 @@ export function MessageCard({
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
+      accessibilityActions={swipeActions.map((spec) => ({ name: spec.action, label: spec.label }))}
+      onAccessibilityAction={(event) =>
+        onSwipeAction?.(event.nativeEvent.actionName as SwipeSpec["action"])
+      }
       style={({ pressed }) => [
         styles.card,
+        compact && styles.cardCompact,
         {
           backgroundColor: pressed
             ? colors.surfaceHighlight
@@ -195,16 +213,22 @@ export function MessageCard({
           )}
         </View>
 
-        {message.snippet ? (
+        {message.snippet && preferences.previewLines > 0 ? (
           <Text
-            numberOfLines={2}
+            numberOfLines={preferences.previewLines}
             style={[styles.snippetText, { color: colors.textSecondary }]}
           >
             {message.snippet}
           </Text>
         ) : null}
 
-        {message.account?.label ? (
+        {snoozedUntil ? (
+          <Text style={[styles.snoozedText, { color: colors.textSecondary }]}>
+            Snoozed until {format(parseISO(snoozedUntil), "EEE, MMM d, h:mm a")}
+          </Text>
+        ) : null}
+
+        {message.account?.label && !compact ? (
           <View style={styles.footerRow}>
             {message.isScheduled && (
               <View
@@ -278,6 +302,13 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.md,
     paddingHorizontal: Spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  cardCompact: {
+    paddingVertical: Spacing.sm,
+  },
+  snoozedText: {
+    fontSize: Typography.sizes.xs,
+    marginBottom: 4,
   },
   leftColumn: {
     width: 14,

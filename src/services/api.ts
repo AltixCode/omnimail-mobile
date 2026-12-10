@@ -19,6 +19,7 @@ import {
   ContactEntry,
 } from "../types";
 import { isRetryableStatus } from "./feedback";
+import type { Preferences } from "./preferences";
 
 export class ApiError extends Error {
   status: number;
@@ -54,7 +55,15 @@ export interface SendResult {
   scheduledId?: string;
   scheduledAt?: string;
   sentCopy?: SentCopyInfo | null;
+  /** The send is being held so it can still be taken back. */
+  undoable?: boolean;
+  undoSeconds?: number;
 }
+
+export type OutgoingAttachment =
+  | { filename: string; content: string; contentType: string; size?: number }
+  /** Copied by the server from a message you already have (forwarding). */
+  | { sourceAttachmentId: string; filename: string; contentType: string; size?: number };
 
 export interface ActivityItem {
   id: string;
@@ -91,19 +100,32 @@ async function request<T>(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  let response: Response;
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  // The timer stays armed until the body is read: a server that sends headers
+  // and then stalls would otherwise leave the caller waiting for ever.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
+  let response: Response;
+  let data: any;
+  try {
     response = await fetch(url, {
       ...fetchOptions,
       headers,
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
+    const contentType = response.headers.get("content-type");
+    if (contentType && contentType.includes("application/json")) {
+      try {
+        data = await response.json();
+      } catch (err: any) {
+        if (controller.signal.aborted) throw err;
+        data = null;
+      }
+    } else {
+      data = await response.text();
+    }
   } catch (err: any) {
-    if (err.name === "AbortError") {
+    if (err.name === "AbortError" || controller.signal.aborted) {
       throw new ApiError(
         "Connection timed out. Please check your network.",
         408,
@@ -113,18 +135,8 @@ async function request<T>(
       `Cannot connect to server at ${baseUrl}. Please check the server URL or your internet connection.`,
       0,
     );
-  }
-
-  let data: any;
-  const contentType = response.headers.get("content-type");
-  if (contentType && contentType.includes("application/json")) {
-    try {
-      data = await response.json();
-    } catch {
-      data = null;
-    }
-  } else {
-    data = await response.text();
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
@@ -316,15 +328,30 @@ export const api = {
         | "inbox"
         | "spam"
         | "delete"
-        | "move",
+        | "move"
+        | "snooze"
+        | "unsnooze",
       folderId?: string,
+      until?: string,
     ): Promise<{ success: boolean; affectedCount: number }> {
       return await request<{ success: boolean; affectedCount: number }>(
         "/api/messages/batch",
         {
           method: "POST",
-          body: JSON.stringify({ messageIds, action, folderId }),
+          body: JSON.stringify({ messageIds, action, folderId, until }),
         },
+      );
+    },
+
+    /** Applies to everything in a view, not only the loaded page. */
+    async viewAction(
+      action: "mark-read" | "delete",
+      view: string,
+      accountId?: string,
+    ): Promise<{ success: boolean; affectedCount: number }> {
+      return await request<{ success: boolean; affectedCount: number }>(
+        "/api/messages/batch",
+        { method: "POST", body: JSON.stringify({ action, view, accountId }), timeoutMs: 60000 },
       );
     },
 
@@ -342,12 +369,9 @@ export const api = {
       scheduledAt?: string;
       timezone?: string;
       draftId?: string;
-      attachments?: Array<{
-        filename: string;
-        content: string; // base64
-        contentType: string;
-        size?: number;
-      }>;
+      attachments?: OutgoingAttachment[];
+      /** Hold the send this long so it can be undone. */
+      delaySeconds?: number;
       /**
        * One id for the whole life of this message. Retries reuse it, so the
        * server never sends twice: a repeat of a delivered send answers
@@ -376,12 +400,7 @@ export const api = {
         bodyHtml?: string;
         inReplyTo?: string;
         threadId?: string;
-        attachments?: Array<{
-          filename: string;
-          content: string; // base64
-          contentType: string;
-          size?: number;
-        }>;
+        attachments?: OutgoingAttachment[];
       }): Promise<{ success: boolean; draft: any }> {
         return await request<{ success: boolean; draft: any }>(
           "/api/messages/draft",
@@ -425,6 +444,13 @@ export const api = {
         return await request<{ success: boolean }>(`/api/messages/scheduled/${id}`, {
           method: "DELETE",
         });
+      },
+      /** Takes back a held send; it becomes a draft. 409 once it is already going out. */
+      async undo(id: string): Promise<{ success: boolean; draftId: string }> {
+        return await request<{ success: boolean; draftId: string }>(
+          `/api/messages/scheduled/${id}/undo`,
+          { method: "POST" },
+        );
       },
     },
   },
@@ -533,6 +559,18 @@ export const api = {
     },
   },
 
+  preferences: {
+    async get(): Promise<{ preferences: Preferences }> {
+      return await request<{ preferences: Preferences }>("/api/settings/preferences");
+    },
+    async save(patch: Partial<Preferences>): Promise<{ preferences: Preferences }> {
+      return await request<{ preferences: Preferences }>("/api/settings/preferences", {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      });
+    },
+  },
+
   folders: {
     async list(): Promise<{
       accounts: {
@@ -553,16 +591,24 @@ export const api = {
   },
 
   sync: {
+    /** The server answers after `waitMs` at the latest; `pending` means it is still syncing. */
     async trigger(
-      params?: { accountId?: string; calendarOnly?: boolean } | string,
-    ): Promise<{ success: boolean }> {
+      params?:
+        | { accountId?: string; calendarOnly?: boolean; waitMs?: number }
+        | string,
+    ): Promise<{ success: boolean; pending?: boolean }> {
       const body =
         typeof params === "string" ? { accountId: params } : params || {};
-      return await request<{ success: boolean }>("/api/sync", {
+      return await request<{ success: boolean; pending?: boolean }>("/api/sync", {
         method: "POST",
         body: JSON.stringify(body),
         timeoutMs: 30000,
       });
+    },
+
+    async status(accountId?: string): Promise<{ syncing: boolean }> {
+      const query = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
+      return await request<{ syncing: boolean }>(`/api/sync${query}`);
     },
   },
 

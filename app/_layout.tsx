@@ -6,6 +6,7 @@ import { View, ActivityIndicator, StyleSheet } from "react-native";
 import * as Notifications from "expo-notifications";
 import { ThemeProvider, useTheme } from "../src/context/ThemeContext";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
+import { PreferencesProvider } from "../src/context/PreferencesContext";
 import {
   registerBackgroundNotificationTask,
   setupNotificationCategoriesAsync,
@@ -95,6 +96,13 @@ function RootNavigation() {
           }}
         />
         <Stack.Screen
+          name="preferences"
+          options={{
+            headerShown: false,
+            presentation: "card",
+          }}
+        />
+        <Stack.Screen
           name="activity"
           options={{
             headerShown: false,
@@ -117,8 +125,10 @@ function RootLayout() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <RootNavigation />
-        <Toaster />
+        <PreferencesProvider>
+          <RootNavigation />
+          <Toaster />
+        </PreferencesProvider>
       </AuthProvider>
     </ThemeProvider>
   );

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Alert,
   Share,
   Platform,
+  Linking,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -40,8 +41,13 @@ import {
   Clock,
   Send,
   Languages,
+  AlarmClock,
 } from "lucide-react-native";
 import { MoveFolderModal } from "../../src/components/MoveFolderModal";
+import { ActionSheet, Sheet, snoozeSheet } from "../../src/components/ActionSheet";
+import { usePreferences } from "../../src/context/PreferencesContext";
+import { contentSecurityPolicy, linkAction, stripActiveContent } from "../../src/services/emailHtml";
+import { safeFileName } from "../../src/services/files";
 import { useTheme } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
 import { api } from "../../src/services/api";
@@ -57,6 +63,10 @@ export default function MessageDetailScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { user } = useAuth();
+  const { preferences } = usePreferences();
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  // Lets our own height script run while the mail's scripts cannot.
+  const scriptNonce = useMemo(() => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), [id]);
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [message, setMessage] = useState<MessageDetail | null>(null);
@@ -150,8 +160,8 @@ export default function MessageDetailScreen() {
   })();
 
   useEffect(() => {
-    setLoadRemoteImages(isSenderTrusted);
-  }, [isSenderTrusted, message?.id]);
+    setLoadRemoteImages(isSenderTrusted || preferences.remoteImages === "always");
+  }, [isSenderTrusted, preferences.remoteImages, message?.id]);
 
   const handleAlwaysTrustSender = async () => {
     if (!cleanSenderEmail || trustingSender) return;
@@ -183,9 +193,11 @@ export default function MessageDetailScreen() {
       setMessage(res.message);
       setThread(res.thread || [res.message]);
 
-      // If message is unread, automatically mark as read
-      if (!res.message.isRead) {
-        api.messages.update(msgId, { isRead: true }).catch(() => {});
+      if (!res.message.isRead && preferences.markReadOnOpen) {
+        api.messages
+          .update(msgId, { isRead: true })
+          .then(() => setMessage((m) => (m?.id === msgId ? { ...m, isRead: true } : m)))
+          .catch(() => {});
       }
     } catch (err: any) {
       console.error("Failed to load message detail:", err);
@@ -215,7 +227,7 @@ export default function MessageDetailScreen() {
         return;
       }
 
-      const localUri = `${FileSystem.cacheDirectory}${att.filename}`;
+      const localUri = `${FileSystem.cacheDirectory}${safeFileName(att.filename)}`;
 
       const res = await FileSystem.downloadAsync(downloadUrl, localUri, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -325,22 +337,106 @@ export default function MessageDetailScreen() {
     await doAndGoBack("Move", "Moved", () => api.messages.batch([message.id], action, folderId));
   };
 
+  const inTrash = Boolean(
+    message?.folder?.specialUse === "\\Trash" || message?.folder?.name?.toLowerCase().includes("trash"),
+  );
+
   const handleDelete = async () => {
     if (!message) return;
+    const run = () =>
+      doAndGoBack("Delete", inTrash ? "Deleted forever" : "Moved to Trash", () =>
+        api.messages.delete(message.id),
+      );
+    if (!inTrash && !preferences.confirmDelete) {
+      await run();
+      return;
+    }
     Alert.alert(
-      "Delete Message",
-      "Are you sure you want to move this message to trash?",
+      inTrash ? "Delete forever?" : "Move to Trash?",
+      inTrash ? "This cannot be undone." : undefined,
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: run },
+      ],
+    );
+  };
+
+  const snoozedUntil =
+    message?.snoozedUntil && new Date(message.snoozedUntil).getTime() > Date.now()
+      ? message.snoozedUntil
+      : null;
+
+  const offerSnooze = () => {
+    if (!message) return;
+    setSheet(
+      snoozeSheet((until) =>
+        doAndGoBack("Snooze", "Snoozed", () =>
+          api.messages.batch([message.id], "snooze", undefined, until.toISOString()),
+        ),
+      ),
+    );
+  };
+
+  const composeTo = (mailto: string) => {
+    const [address = "", query = ""] = mailto.slice("mailto:".length).split("?");
+    const fields = new URLSearchParams(query);
+    let to = address;
+    try {
+      to = decodeURIComponent(address);
+    } catch {}
+    router.push({
+      pathname: "/compose",
+      params: {
+        accountId: message?.accountId,
+        to,
+        subject: fields.get("subject") ?? undefined,
+        bodyText: fields.get("body") ?? undefined,
+      },
+    });
+  };
+
+  const handleUnsubscribe = () => {
+    const target = message?.unsubscribe;
+    if (!target) return;
+    Alert.alert(
+      "Unsubscribe?",
+      target.url
+        ? "This opens the sender's unsubscribe page."
+        : "This starts an email to the sender asking to unsubscribe.",
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            await doAndGoBack("Delete", "Moved to Trash", () => api.messages.delete(message.id));
+          text: "Continue",
+          onPress: () => {
+            if (target.url) Linking.openURL(target.url).catch(() => {});
+            else if (target.mailto) composeTo(target.mailto);
           },
         },
       ],
     );
+  };
+
+  const openMore = () => {
+    if (!message) return;
+    setSheet({
+      title: message.subject || "(No Subject)",
+      items: [
+        { label: message.isRead ? "Mark as unread" : "Mark as read", onPress: handleToggleRead },
+        snoozedUntil
+          ? {
+              label: "Unsnooze",
+              onPress: () =>
+                doAndGoBack("Unsnooze", "Back in the inbox", () =>
+                  api.messages.batch([message.id], "unsnooze"),
+                ),
+            }
+          : { label: "Snooze…", keepOpen: true, onPress: offerSnooze },
+        { label: "Move to folder…", onPress: () => setMoveModalVisible(true) },
+        { label: isSpam ? "Not spam" : "Report spam", onPress: handleToggleSpam },
+        { label: showTranslated ? "Show original" : "Translate to English", onPress: handleTranslate },
+        ...(message.unsubscribe ? [{ label: "Unsubscribe", onPress: handleUnsubscribe }] : []),
+      ],
+    });
   };
 
   const handleReply = () => {
@@ -414,8 +510,8 @@ export default function MessageDetailScreen() {
         subject: message.subject?.toLowerCase().startsWith("fwd:")
           ? message.subject
           : `Fwd: ${message.subject || ""}`,
-        bodyText: `\n\n---------- Forwarded message ---------\nFrom: ${message.fromName || ""} <${message.fromAddress}>\nDate: ${message.date}\nSubject: ${message.subject || ""}\n\n${message.bodyText || ""}`,
-        replyToMessageId: message.id,
+        // The composer loads the original itself, with its attachments.
+        forwardFromId: message.id,
       },
     });
   };
@@ -567,7 +663,7 @@ export default function MessageDetailScreen() {
     const textColor = isDark ? "#E2E8F0" : "#1E293B";
     const linkColor = isDark ? "#60A5FA" : "#2563EB";
     const bgColor = isDark ? "#111827" : "#FFFFFF";
-    const rawClean = cleanRedundantListMarkers(rawContent);
+    const rawClean = stripActiveContent(cleanRedundantListMarkers(rawContent));
     const bodyHtml = loadRemoteImages
       ? rawClean
       : blockRemoteImages(rawClean);
@@ -576,6 +672,7 @@ export default function MessageDetailScreen() {
       <!DOCTYPE html>
       <html>
         <head>
+          <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(scriptNonce, loadRemoteImages)}">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <style>
             body {
@@ -602,7 +699,7 @@ export default function MessageDetailScreen() {
         </head>
         <body>
           ${bodyHtml}
-          <script>
+          <script nonce="${scriptNonce}">
             function reportHeight() {
               var h = document.body.scrollHeight;
               if (window.ReactNativeWebView) {
@@ -699,73 +796,57 @@ export default function MessageDetailScreen() {
         </TouchableOpacity>
 
         <View style={styles.navActions}>
+          {isTranslating && <ActivityIndicator size="small" color={colors.primary} />}
+          {!message.isScheduled && (
+            <>
+              <TouchableOpacity
+                onPress={handleToggleStar}
+                style={styles.navActionButton}
+                accessibilityRole="button"
+                accessibilityLabel={message.isStarred ? "Remove star" : "Star"}
+              >
+                <Star
+                  size={22}
+                  color={message.isStarred ? colors.starActive : colors.textSecondary}
+                  fill={message.isStarred ? colors.starActive : "transparent"}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleArchive}
+                style={styles.navActionButton}
+                accessibilityRole="button"
+                accessibilityLabel="Archive"
+              >
+                <Archive size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={offerSnooze}
+                style={styles.navActionButton}
+                accessibilityRole="button"
+                accessibilityLabel="Snooze"
+              >
+                <AlarmClock size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </>
+          )}
           <TouchableOpacity
-            onPress={handleTranslate}
-            disabled={isTranslating}
+            onPress={message.isScheduled ? handleDeleteScheduled : handleDelete}
             style={styles.navActionButton}
-            accessibilityLabel="Translate email to English"
+            accessibilityRole="button"
+            accessibilityLabel={message.isScheduled ? "Cancel scheduled send" : "Delete"}
           >
-            {isTranslating ? (
-              <ActivityIndicator size="small" color={colors.primary} />
-            ) : (
-              <Languages
-                size={20}
-                color={showTranslated ? colors.primary : colors.textSecondary}
-              />
-            )}
+            <Trash2 size={22} color={colors.danger} />
           </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={handleToggleStar}
-            style={styles.navActionButton}
-          >
-            <Star
-              size={20}
-              color={
-                message.isStarred ? colors.starActive : colors.textSecondary
-              }
-              fill={message.isStarred ? colors.starActive : "transparent"}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={handleToggleRead}
-            style={styles.navActionButton}
-          >
-            <Mail size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={handleArchive}
-            style={styles.navActionButton}
-          >
-            <Archive size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setMoveModalVisible(true)}
-            style={styles.navActionButton}
-          >
-            <FolderInput size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={handleToggleSpam}
-            style={styles.navActionButton}
-          >
-            {isSpam ? (
-              <Inbox size={20} color="#10B981" />
-            ) : (
-              <ShieldAlert size={20} color="#F59E0B" />
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={handleDelete}
-            style={styles.navActionButton}
-          >
-            <Trash2 size={20} color={colors.danger} />
-          </TouchableOpacity>
+          {!message.isScheduled && (
+            <TouchableOpacity
+              onPress={openMore}
+              style={styles.navActionButton}
+              accessibilityRole="button"
+              accessibilityLabel="More actions"
+            >
+              <MoreVertical size={22} color={colors.textPrimary} />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -1251,6 +1332,13 @@ export default function MessageDetailScreen() {
                   ]}
                   scalesPageToFit={false}
                   scrollEnabled={false}
+                  setSupportMultipleWindows={false}
+                  onShouldStartLoadWithRequest={(request) => {
+                    const action = linkAction(request.url);
+                    if (action === "browser") Linking.openURL(request.url).catch(() => {});
+                    if (action === "compose") composeTo(request.url);
+                    return action === "load";
+                  }}
                   onMessage={(event) => {
                     const height = Number(event.nativeEvent.data);
                     if (!Number.isNaN(height) && height > 0) {
@@ -1501,38 +1589,40 @@ export default function MessageDetailScreen() {
           ]}
         >
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={handleReply}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: colors.surfaceHighlight },
+              { backgroundColor: !preferences.defaultReplyAll ? colors.primary : colors.surfaceHighlight },
             ]}
           >
             <Reply
               size={18}
-              color={colors.textPrimary}
+              color={!preferences.defaultReplyAll ? "#FFFFFF" : colors.textPrimary}
               style={{ marginRight: 6 }}
             />
             <Text
-              style={[styles.bottomActionText, { color: colors.textPrimary }]}
+              style={[styles.bottomActionText, { color: !preferences.defaultReplyAll ? "#FFFFFF" : colors.textPrimary }]}
             >
               Reply
             </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={handleReplyAll}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: colors.surfaceHighlight },
+              { backgroundColor: preferences.defaultReplyAll ? colors.primary : colors.surfaceHighlight },
             ]}
           >
             <ReplyAll
               size={18}
-              color={colors.textPrimary}
+              color={preferences.defaultReplyAll ? "#FFFFFF" : colors.textPrimary}
               style={{ marginRight: 6 }}
             />
             <Text
-              style={[styles.bottomActionText, { color: colors.textPrimary }]}
+              style={[styles.bottomActionText, { color: preferences.defaultReplyAll ? "#FFFFFF" : colors.textPrimary }]}
             >
               Reply All
             </Text>
@@ -1558,6 +1648,8 @@ export default function MessageDetailScreen() {
           </TouchableOpacity>
         </View>
       )}
+
+      <ActionSheet sheet={sheet} onClose={() => setSheet(null)} />
 
       <MoveFolderModal
         visible={moveModalVisible}
@@ -1588,15 +1680,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   navButton: {
-    padding: Spacing.sm,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   navActions: {
     flexDirection: "row",
     alignItems: "center",
   },
   navActionButton: {
-    padding: Spacing.sm,
-    marginLeft: 6,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   loadingContainer: {
     flex: 1,

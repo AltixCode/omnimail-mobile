@@ -21,9 +21,9 @@ import {
   Mail,
   Bell,
   BellRing,
-  Moon,
   LogOut,
   ChevronRight,
+  SlidersHorizontal,
   ShieldCheck,
   Send,
   Smartphone,
@@ -65,7 +65,7 @@ import { Spacing, Typography } from "../../src/constants/theme";
 
 export default function SettingsScreen() {
   const { user, serverUrl, logout, deleteAccount } = useAuth();
-  const { colors, isDark, toggleTheme } = useTheme();
+  const { colors } = useTheme();
   const router = useRouter();
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
@@ -464,6 +464,32 @@ export default function SettingsScreen() {
       </View>
 
       <ScrollView style={styles.scrollArea}>
+
+        {/* Preferences: appearance, swipes, reading, writing, signatures, templates */}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open preferences"
+          onPress={() => router.push("/preferences" as any)}
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.surface, borderColor: colors.border, minHeight: 44 },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+              <SlidersHorizontal size={20} color={colors.primary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                  Preferences
+                </Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                  Theme, swipe actions, undo send, signatures and templates.
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
         {/* Profile Card */}
         <View
           style={[
@@ -887,39 +913,6 @@ export default function SettingsScreen() {
                 {testPushStatus}
               </Text>
             )}
-          </View>
-        </View>
-
-        {/* Appearance */}
-        <View
-          style={[
-            styles.sectionCard,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.sectionHeaderRow}>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Moon
-                size={20}
-                color={colors.textSecondary}
-                style={{ marginRight: 8 }}
-              />
-              <Text
-                style={[
-                  styles.sectionTitle,
-                  { color: colors.textPrimary, marginBottom: 0 },
-                ]}
-              >
-                Dark Appearance
-              </Text>
-            </View>
-            <Switch
-              value={isDark}
-              onValueChange={toggleTheme}
-              trackColor={{ false: colors.textMuted, true: colors.primary }}
-              thumbColor="#FFFFFF"
-              ios_backgroundColor={colors.surface}
-            />
           </View>
         </View>
 

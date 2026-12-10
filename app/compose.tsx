@@ -11,9 +11,10 @@ import {
   Modal,
   KeyboardAvoidingView,
   Platform,
+  Switch,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter, router as appRouter } from "expo-router";
 import { WebView } from "react-native-webview";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
@@ -50,6 +51,17 @@ import {
   addStoredContacts,
 } from "../src/services/storage";
 import { Spacing, Typography } from "../src/constants/theme";
+import { usePreferences } from "../src/context/PreferencesContext";
+import { ActionSheet, Sheet } from "../src/components/ActionSheet";
+import {
+  containsSignature,
+  forwardedAttachments,
+  forwardedBody,
+  signatureHtml,
+  withSignature,
+} from "../src/services/composerExtras";
+import { contentSecurityPolicy, linkAction, stripActiveContent } from "../src/services/emailHtml";
+import { draftContentKey } from "../src/services/draftKey";
 import {
   COMMON_TIMEZONES,
   getDeviceTimezone,
@@ -124,6 +136,8 @@ interface LocalAttachment {
   uri?: string;
   mimeType: string;
   dataBase64?: string;
+  /** A file of a stored message; the server copies it when sending. */
+  sourceAttachmentId?: string;
 }
 
 export default function ComposeScreen() {
@@ -140,6 +154,7 @@ export default function ComposeScreen() {
     scheduledId?: string;
     draftId?: string;
     replyToMessageId?: string;
+    forwardFromId?: string;
   }>();
 
   const isScheduledEdit = Boolean(params.scheduledId);
@@ -148,6 +163,24 @@ export default function ComposeScreen() {
     : "";
 
   const { colors, isDark } = useTheme();
+  const { preferences } = usePreferences();
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [bccInput, setBccInput] = useState("");
+  const [includeSignature, setIncludeSignature] = useState(true);
+  // Lets the editor's own script run while anything pasted or forwarded cannot.
+  const [scriptNonce] = useState(() => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+  // What the composer looked like before the user touched it.
+  const baselineKeyRef = useRef<string>(
+    draftContentKey({
+      to: (params.to ?? "").split(/[,;]/).map((x) => x.trim().replace(/^<|>$/g, "")).filter(Boolean),
+      cc: (params.cc ?? "").split(/[,;]/).map((x) => x.trim().replace(/^<|>$/g, "")).filter(Boolean),
+      bcc: [],
+      subject: params.subject ?? "",
+      bodyHtml: params.bodyText ? plainTextToHtml(params.bodyText) : "",
+      attachments: [],
+    }),
+  );
+  const savingPromiseRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
@@ -572,6 +605,7 @@ export default function ComposeScreen() {
       <!DOCTYPE html>
       <html>
         <head>
+          <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(scriptNonce, preferences.remoteImages === "always")}">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <style>
             html, body { margin: 0; padding: 0; }
@@ -595,9 +629,9 @@ export default function ComposeScreen() {
         </head>
         <body>
           <div id="editor" contenteditable="true" data-placeholder="Compose email..."></div>
-          <script>
+          <script nonce="${scriptNonce}">
             var editor = document.getElementById('editor');
-            editor.innerHTML = ${JSON.stringify(initialEditorHtmlRef.current)};
+            editor.innerHTML = ${JSON.stringify(initialEditorHtmlRef.current).replace(/</g, "\\u003c")};
 
             function post(type, payload) {
               if (window.ReactNativeWebView) {
@@ -655,14 +689,18 @@ export default function ComposeScreen() {
     }
   }, [params.draftId]);
 
-  // Cancel pending auto-save timer and block post-unmount draft resurrection
+  // Leaving by any route (close, swipe down, Android back) keeps what was
+  // written. Sending and discarding mark the composer final first.
+  const saveOnLeaveRef = useRef<() => void>(() => {});
   useEffect(() => {
     return () => {
+      const done = isFinalizedRef.current;
       isFinalizedRef.current = true;
       if (draftSaveTimeoutRef.current) {
         clearTimeout(draftSaveTimeoutRef.current);
         draftSaveTimeoutRef.current = null;
       }
+      if (!done) saveOnLeaveRef.current();
     };
   }, []);
 
@@ -673,11 +711,46 @@ export default function ComposeScreen() {
         (a) => a.syncActive !== false,
       );
       setAccounts(activeAccounts);
-      if (!selectedAccountId && activeAccounts.length > 0) {
-        setSelectedAccountId(activeAccounts[0].id);
+      const preferred =
+        activeAccounts.find((a) => a.id === (params.accountId || preferences.defaultAccountId)) ??
+        activeAccounts[0];
+      if (!selectedAccountId && preferred) {
+        setSelectedAccountId(preferred.id);
       }
+      if (params.forwardFromId) await loadForward(params.forwardFromId, preferred?.signature);
     } catch (err) {
       console.warn("Failed to load accounts for composer:", err);
+    }
+  };
+
+  const loadForward = async (messageId: string, signature?: string | null) => {
+    try {
+      const { message: original } = await api.messages.get(messageId);
+      const html = stripActiveContent(
+        withSignature("", signature) + forwardedBody(original),
+      );
+      const files: LocalAttachment[] = forwardedAttachments(original.attachments, original.bodyHtml).map((a) => ({
+        name: a.filename,
+        size: a.size,
+        mimeType: a.contentType,
+        sourceAttachmentId: a.sourceAttachmentId,
+      }));
+      initialEditorHtmlRef.current = html;
+      setEditorContent(html);
+      setAttachments((prev) => [...files, ...prev]);
+      baselineKeyRef.current = draftContentKey({
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: params.subject ?? "",
+        bodyHtml: html,
+        attachments: files,
+      });
+    } catch (err: any) {
+      toast.error("Could not load the original message", {
+        description: err?.message,
+        action: { label: "Retry", onPress: () => void loadForward(messageId, signature) },
+      });
     }
   };
 
@@ -733,9 +806,20 @@ export default function ComposeScreen() {
         if (cleanedCc.length > 0) setShowCc(true);
 
         setSubject(msg.subject || "");
+        let bccArr: string[] = [];
+        try {
+          const parsed = JSON.parse(msg.bccAddresses || "[]");
+          bccArr = Array.isArray(parsed) ? parsed : [String(parsed)];
+        } catch {
+          bccArr = (msg.bccAddresses || "").split(/[,;]/);
+        }
+        bccArr = bccArr.map((x) => x.trim().replace(/^<|>$/g, "")).filter(Boolean);
+        setBccInput(bccArr.join(", "));
+        if (bccArr.length > 0) setShowCc(true);
 
-        const bodyHtmlContent =
-          msg.bodyHtml || (msg.bodyText ? plainTextToHtml(msg.bodyText) : "");
+        const bodyHtmlContent = stripActiveContent(
+          msg.bodyHtml || (msg.bodyText ? plainTextToHtml(msg.bodyText) : ""),
+        );
         setEditorHtml(bodyHtmlContent);
         initialEditorHtmlRef.current = bodyHtmlContent;
 
@@ -812,9 +896,20 @@ export default function ComposeScreen() {
         if (cleanedCc.length > 0) setShowCc(true);
 
         setSubject(msg.subject || "");
+        let bccArr: string[] = [];
+        try {
+          const parsed = JSON.parse(msg.bccAddresses || "[]");
+          bccArr = Array.isArray(parsed) ? parsed : [String(parsed)];
+        } catch {
+          bccArr = (msg.bccAddresses || "").split(/[,;]/);
+        }
+        bccArr = bccArr.map((x) => x.trim().replace(/^<|>$/g, "")).filter(Boolean);
+        setBccInput(bccArr.join(", "));
+        if (bccArr.length > 0) setShowCc(true);
 
-        const bodyHtmlContent =
-          msg.bodyHtml || (msg.bodyText ? plainTextToHtml(msg.bodyText) : "");
+        const bodyHtmlContent = stripActiveContent(
+          msg.bodyHtml || (msg.bodyText ? plainTextToHtml(msg.bodyText) : ""),
+        );
         setEditorHtml(bodyHtmlContent);
         initialEditorHtmlRef.current = bodyHtmlContent;
 
@@ -840,6 +935,14 @@ export default function ComposeScreen() {
         }
         draftIdRef.current = id;
         setDraftId(id);
+        baselineKeyRef.current = draftContentKey({
+          to: toArr.map((x) => x.trim().replace(/^<|>$/g, "")).filter(Boolean),
+          cc: cleanedCc,
+          bcc: bccArr,
+          subject: msg.subject || "",
+          bodyHtml: bodyHtmlContent,
+          attachments: loadedAttachments,
+        });
         lastSavedFingerprintRef.current = JSON.stringify({
           accountId: msg.accountId || selectedAccountId || "",
           to: toArr.map((s) => s.trim().replace(/^<|>$/g, "")).filter(Boolean),
@@ -921,40 +1024,18 @@ export default function ComposeScreen() {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const getEncodedAttachments = async () => {
-    if (attachments.length === 0) return undefined;
-    return await Promise.all(
-      attachments.map(async (att) => {
-        let base64Data = att.dataBase64 || "";
-        if (!base64Data && att.uri) {
-          if (Platform.OS === "web") {
-            const fetchRes = await fetch(att.uri);
-            const blob = await fetchRes.blob();
-            base64Data = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const resStr = (reader.result as string) || "";
-                const commaIdx = resStr.indexOf(",");
-                resolve(commaIdx !== -1 ? resStr.slice(commaIdx + 1) : resStr);
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-          } else {
-            base64Data = await FileSystem.readAsStringAsync(att.uri, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-          }
-        }
-        return {
-          filename: att.name,
-          content: base64Data,
-          contentType: att.mimeType,
-          size: att.size,
-        };
-      }),
-    );
+  const getEncodedAttachments = async () =>
+    attachments.length === 0 ? undefined : getEncodedAttachmentsFromList(attachments);
+
+  const selectedSignature = selectedAccount?.signature;
+  /** The body as it will be sent: the signature is added once, at the end. */
+  const outgoingHtml = () => {
+    const html = cleanRedundantListMarkers(editorHtml);
+    return includeSignature && !containsSignature(html, selectedSignature)
+      ? withSignature(html, selectedSignature)
+      : html;
   };
+  const bccList = () => getCleanRecipients([], bccInput);
 
   const validateEmailFields = (): boolean => {
     if (!selectedAccountId) {
@@ -988,8 +1069,10 @@ export default function ComposeScreen() {
     attachments,
     sending,
     isScheduledEdit,
+    bccInput,
   });
   latestDraftStateRef.current = {
+    bccInput,
     selectedAccountId,
     accounts,
     toChips,
@@ -1007,6 +1090,14 @@ export default function ComposeScreen() {
     if (list.length === 0) return [];
     return await Promise.all(
       list.map(async (att) => {
+        if (att.sourceAttachmentId) {
+          return {
+            sourceAttachmentId: att.sourceAttachmentId,
+            filename: att.name,
+            contentType: att.mimeType,
+            size: att.size,
+          };
+        }
         let base64Data = att.dataBase64 || "";
         if (!base64Data && att.uri) {
           if (Platform.OS === "web") {
@@ -1038,6 +1129,38 @@ export default function ComposeScreen() {
     );
   };
 
+  const contentKey = () => {
+    const state = latestDraftStateRef.current;
+    return draftContentKey({
+      to: getCleanRecipients(state.toChips, state.toInput),
+      cc: getCleanRecipients(state.ccChips, state.ccInput),
+      bcc: getCleanRecipients([], state.bccInput),
+      subject: state.subject,
+      bodyHtml: state.editorHtml,
+      attachments: state.attachments,
+    });
+  };
+  const isUntouched = () => contentKey() === baselineKeyRef.current;
+
+  const draftPayload = async (accountId: string) => {
+    const state = latestDraftStateRef.current;
+    const cc = getCleanRecipients(state.ccChips, state.ccInput);
+    const html = cleanRedundantListMarkers(state.editorHtml);
+    return {
+      draftId: draftIdRef.current || undefined,
+      accountId,
+      to: getCleanRecipients(state.toChips, state.toInput),
+      cc: cc.length > 0 ? cc : undefined,
+      bcc: getCleanRecipients([], state.bccInput),
+      subject: state.subject.trim(),
+      bodyText: htmlToPlainText(html),
+      bodyHtml: html,
+      inReplyTo: params.inReplyTo,
+      threadId: params.threadId,
+      attachments: await getEncodedAttachmentsFromList(state.attachments),
+    };
+  };
+
   const handleSaveDraft = async (isAutoSave: boolean = false) => {
     const state = latestDraftStateRef.current;
     if (state.isScheduledEdit || state.sending || isFinalizedRef.current) return;
@@ -1065,12 +1188,15 @@ export default function ComposeScreen() {
 
     const fingerprint = JSON.stringify({
       accountId: accId,
+      bcc: state.bccInput,
       to: finalTo,
       cc: finalCc,
       subject: state.subject.trim(),
       bodyHtml: cleanHtml,
       attachments: state.attachments.map((a) => `${a.name}:${a.size}:${a.uri || ""}`),
     });
+
+    if (isAutoSave && isUntouched()) return;
 
     if (
       isAutoSave &&
@@ -1088,42 +1214,26 @@ export default function ComposeScreen() {
     }
 
     isSavingDraftRef.current = true;
+    let finishSaving: () => void = () => {};
+    savingPromiseRef.current = new Promise<void>((resolve) => (finishSaving = resolve));
 
     try {
       setDraftStatus("saving");
-      const encodedAttachments = await getEncodedAttachmentsFromList(state.attachments);
+      const payload = await draftPayload(accId);
       if (isFinalizedRef.current) return;
 
-      const res = await api.messages.draft.save({
-        draftId: draftIdRef.current || undefined,
-        accountId: accId,
-        to: finalTo,
-        cc: finalCc.length > 0 ? finalCc : undefined,
-        subject: state.subject.trim(),
-        bodyText: plain,
-        bodyHtml: cleanHtml,
-        inReplyTo: params.inReplyTo,
-        threadId: params.threadId,
-        attachments: encodedAttachments,
-      });
+      const res = await api.messages.draft.save(payload);
 
+      // Recorded even if the screen has closed, so no second draft is created.
+      if (res.draft?.id) draftIdRef.current = res.draft.id;
       if (isFinalizedRef.current) return;
 
-      if (res.draft?.id) {
-        draftIdRef.current = res.draft.id;
-        setDraftId(res.draft.id);
-      }
+      if (res.draft?.id) setDraftId(res.draft.id);
       lastSavedFingerprintRef.current = fingerprint;
       setDraftStatus("saved");
       setLastSavedTime(new Date());
 
-      if (!isAutoSave) {
-        if (Platform.OS === "web") {
-          window.alert("Draft saved successfully.");
-        } else {
-          Alert.alert("Draft Saved", "Your draft has been saved successfully.");
-        }
-      }
+      if (!isAutoSave) toast.success("Draft saved");
     } catch (err: any) {
       if (!isFinalizedRef.current) {
         console.warn("Save draft error:", err);
@@ -1134,6 +1244,7 @@ export default function ComposeScreen() {
       }
     } finally {
       isSavingDraftRef.current = false;
+      finishSaving();
       if (queuedAutoSaveRef.current && !isFinalizedRef.current) {
         queuedAutoSaveRef.current = false;
         handleSaveDraft(true);
@@ -1142,6 +1253,64 @@ export default function ComposeScreen() {
       }
     }
   };
+
+  saveOnLeaveRef.current = () => {
+    const state = latestDraftStateRef.current;
+    const accountId = state.selectedAccountId || state.accounts[0]?.id;
+    if (state.isScheduledEdit || !accountId || isUntouched()) return;
+    void runAction({
+      label: "Save draft",
+      success: "Saved to Drafts",
+      accountId,
+      run: async () => {
+        await savingPromiseRef.current;
+        return api.messages.draft.save(await draftPayload(accountId));
+      },
+    });
+  };
+
+  const discardAndClose = async () => {
+    isFinalizedRef.current = true;
+    if (draftSaveTimeoutRef.current) {
+      clearTimeout(draftSaveTimeoutRef.current);
+      draftSaveTimeoutRef.current = null;
+    }
+    router.back();
+    await savingPromiseRef.current;
+    const id = draftIdRef.current;
+    if (!id) return;
+    await runAction({
+      label: "Discard draft",
+      success: "Draft discarded",
+      run: () => api.messages.draft.delete(id),
+    });
+  };
+
+  const handleClose = () => {
+    if (isScheduledEdit || isUntouched()) {
+      isFinalizedRef.current = true;
+      router.back();
+      return;
+    }
+    setSheet({
+      title: "Close message",
+      items: [
+        { label: "Save draft", onPress: () => router.back() },
+        { label: "Discard draft", destructive: true, onPress: () => void discardAndClose() },
+      ],
+    });
+  };
+
+  const insertTemplate = (body: string) => {
+    const current = htmlToPlainText(editorHtml) ? `${editorHtml}<br>` : "";
+    setEditorContent(current + plainTextToHtml(body));
+  };
+
+  const openTemplates = () =>
+    setSheet({
+      title: "Insert template",
+      items: preferences.templates.map((t) => ({ label: t.name, onPress: () => insertTemplate(t.body) })),
+    });
 
   const handleDiscardDraft = () => {
     const activeDraftId = draftIdRef.current || draftId;
@@ -1212,7 +1381,7 @@ export default function ComposeScreen() {
         draftSaveTimeoutRef.current = null;
       }
     };
-  }, [toChips, toInput, ccChips, ccInput, subject, editorHtml, attachments, isScheduledEdit, sending, selectedAccountId]);
+  }, [toChips, toInput, ccChips, ccInput, bccInput, subject, editorHtml, attachments, isScheduledEdit, sending, selectedAccountId]);
 
   const handleSend = async () => {
     if (!validateEmailFields()) return;
@@ -1228,7 +1397,8 @@ export default function ComposeScreen() {
       const encodedAttachments = await getEncodedAttachments();
       const finalTo = getCleanRecipients(toChips, toInput);
       const finalCc = getCleanRecipients(ccChips, ccInput);
-      const cleanHtml = cleanRedundantListMarkers(editorHtml);
+      const cleanHtml = outgoingHtml();
+      await savingPromiseRef.current;
       const activeDraftId = draftIdRef.current || draftId;
 
       const finish = () => {
@@ -1254,8 +1424,14 @@ export default function ComposeScreen() {
           threadId: params.threadId,
           draftId: activeDraftId || undefined,
           attachments: encodedAttachments,
+          bcc: bccList(),
+          delaySeconds: preferences.undoSendSeconds || undefined,
         },
-        { clientSendId: clientSendIdRef.current, onRetrySuccess: finish },
+        {
+          clientSendId: clientSendIdRef.current,
+          onRetrySuccess: finish,
+          onUndone: (id) => appRouter.push(`/compose?draftId=${id}`),
+        },
       );
 
       if (!sent) {
@@ -1348,13 +1524,14 @@ export default function ComposeScreen() {
         minute: "2-digit",
       }).format(finalTargetDate);
 
-      const cleanHtml = cleanRedundantListMarkers(editorHtml);
+      const cleanHtml = outgoingHtml();
 
       if (isScheduledEdit && cleanScheduledId) {
         await api.messages.scheduled.update(cleanScheduledId, {
           accountId: selectedAccountId,
           to: finalTo,
           cc: finalCc.length > 0 ? finalCc : undefined,
+          bcc: bccList(),
           subject: subject.trim(),
           bodyText: htmlToPlainText(cleanHtml),
           bodyHtml: cleanHtml,
@@ -1384,6 +1561,7 @@ export default function ComposeScreen() {
             accountId: selectedAccountId,
             to: finalTo,
             cc: finalCc.length > 0 ? finalCc : undefined,
+            bcc: bccList(),
             subject: subject.trim(),
             bodyText: htmlToPlainText(cleanHtml),
             bodyHtml: cleanHtml,
@@ -1459,8 +1637,9 @@ export default function ComposeScreen() {
               to: finalTo,
               cc: finalCc.length > 0 ? finalCc : undefined,
               subject: subject.trim(),
-              bodyText: htmlToPlainText(editorHtml),
-              bodyHtml: editorHtml,
+              bcc: bccList(),
+              bodyText: htmlToPlainText(outgoingHtml()),
+              bodyHtml: outgoingHtml(),
               attachments: encodedAttachments,
             });
             const finish = () => {
@@ -1549,7 +1728,9 @@ export default function ComposeScreen() {
       {/* Top Header */}
       <View style={[styles.topHeader, { borderBottomColor: colors.border }]}>
         <TouchableOpacity
-          onPress={draftId ? handleDiscardDraft : () => router.back()}
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
           style={styles.closeButton}
           disabled={sending}
         >
@@ -1877,7 +2058,7 @@ export default function ComposeScreen() {
                   style={[styles.ccToggle, { paddingTop: 6 }]}
                 >
                   <Text style={[styles.ccToggleText, { color: colors.primary }]}>
-                    Cc
+                    Cc/Bcc
                   </Text>
                 </TouchableOpacity>
               )}
@@ -2019,6 +2200,24 @@ export default function ComposeScreen() {
                   </View>
                 )}
               </>
+            )}
+
+            {showCc && (
+              <View style={[styles.fieldRow, { borderBottomColor: colors.border }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Bcc:</Text>
+                <TextInput
+                  accessibilityLabel="Bcc recipients"
+                  style={[styles.fieldInput, { color: colors.textPrimary }]}
+                  placeholder="Hidden recipients, separated by commas"
+                  placeholderTextColor={colors.textMuted}
+                  value={bccInput}
+                  onChangeText={setBccInput}
+                  onFocus={() => setActiveRecipientField(null)}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
             )}
 
             {/* Subject Field */}
@@ -2166,6 +2365,16 @@ export default function ComposeScreen() {
               >
                 <List size={17} color={colors.textPrimary} />
               </TouchableOpacity>
+              {preferences.templates.length > 0 && (
+                <TouchableOpacity
+                  onPress={openTemplates}
+                  style={styles.rtToolbarButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Insert template"
+                >
+                  <FileText size={17} color={colors.textPrimary} />
+                </TouchableOpacity>
+              )}
 
               <View style={styles.rtToolbarDivider} />
 
@@ -2273,6 +2482,8 @@ export default function ComposeScreen() {
                 ]}
                 scalesPageToFit={false}
                 hideKeyboardAccessoryView
+                setSupportMultipleWindows={false}
+                onShouldStartLoadWithRequest={(request) => linkAction(request.url) === "load"}
                 onLoadEnd={() => {
                   if (editorHtml) {
                     webviewRef.current?.injectJavaScript(`
@@ -2298,6 +2509,27 @@ export default function ComposeScreen() {
                   } catch {}
                 }}
               />
+            )}
+
+            {signatureHtml(selectedSignature) !== "" && !containsSignature(editorHtml, selectedSignature) && (
+              <View style={[styles.signatureRow, { borderTopColor: colors.border }]}>
+                <Text
+                  style={[
+                    styles.signatureText,
+                    { color: colors.textSecondary, opacity: includeSignature ? 1 : 0.45 },
+                  ]}
+                >
+                  {selectedSignature}
+                </Text>
+                <View style={styles.signatureToggle}>
+                  <Text style={[styles.signatureLabel, { color: colors.textSecondary }]}>Signature</Text>
+                  <Switch
+                    accessibilityLabel="Add signature"
+                    value={includeSignature}
+                    onValueChange={setIncludeSignature}
+                  />
+                </View>
+              </View>
             )}
 
             {/* Bottom Action for Scheduled Email: Cancel Send */}
@@ -2329,6 +2561,8 @@ export default function ComposeScreen() {
           </ScrollView>
         </KeyboardAvoidingView>
       )}
+
+      <ActionSheet sheet={sheet} onClose={() => setSheet(null)} />
 
       {/* Account Picker Modal */}
       <Modal
@@ -3063,7 +3297,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   closeButton: {
-    padding: Spacing.xs,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   headerTitle: {
     fontSize: Typography.sizes.base,
@@ -3075,9 +3312,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   attachButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
@@ -3244,6 +3481,16 @@ const styles = StyleSheet.create({
     fontSize: Typography.sizes.xs,
     fontWeight: Typography.weights.semibold,
   },
+  signatureRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: Spacing.md,
+    padding: Spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  signatureText: { flex: 1, fontSize: Typography.sizes.sm, lineHeight: 18 },
+  signatureToggle: { alignItems: "center", gap: 4 },
+  signatureLabel: { fontSize: Typography.sizes.xs },
   rtToolbar: {
     flexDirection: "row",
     alignItems: "center",
@@ -3253,7 +3500,10 @@ const styles = StyleSheet.create({
     gap: 18,
   },
   rtToolbarButton: {
-    padding: 4,
+    minWidth: 40,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   rtToolbarDivider: {
     width: 1,

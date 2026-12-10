@@ -10,6 +10,7 @@ const KEYS = {
   USER: "omnimail_user_profile",
   DEVICE_TOKEN: "omnimail_device_token",
   CONTACTS: "omnimail_contacts_list",
+  PREFERENCES: "omnimail_preferences",
 };
 
 // Web localStorage shim for browser / web preview testing
@@ -148,6 +149,7 @@ export async function clearAllAuthData(): Promise<void> {
   try {
     await deleteItem(KEYS.AUTH_TOKEN);
     await deleteItem(KEYS.USER);
+    await deleteItem(KEYS.PREFERENCES);
   } catch (error) {
     console.error("Error clearing auth data:", error);
   }
@@ -159,6 +161,7 @@ export async function clearAllUserData(): Promise<void> {
     await deleteItem(KEYS.USER);
     await deleteItem(KEYS.DEVICE_TOKEN);
     await deleteItem(KEYS.CONTACTS);
+    await deleteItem(KEYS.PREFERENCES);
   } catch (error) {
     console.error("Error clearing user data:", error);
   }
@@ -227,5 +230,27 @@ export async function addStoredContacts(
     await saveStoredContacts(updated);
   } catch (error) {
     console.error("Error updating stored contacts:", error);
+  }
+}
+
+/**
+ * A copy of the last known settings, so the app opens in the right theme and
+ * layout before the server answers. Templates are left out: they can be far
+ * bigger than the secure store allows.
+ */
+export async function getCachedPreferences(): Promise<string | null> {
+  try {
+    return await getItem(KEYS.PREFERENCES);
+  } catch {
+    return null;
+  }
+}
+
+export async function setCachedPreferences(value: object | null): Promise<void> {
+  try {
+    if (value === null) await deleteItem(KEYS.PREFERENCES);
+    else await setItem(KEYS.PREFERENCES, JSON.stringify({ ...value, templates: undefined }));
+  } catch (error) {
+    console.warn("Could not cache preferences:", error);
   }
 }
