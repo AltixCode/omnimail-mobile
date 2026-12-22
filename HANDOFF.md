@@ -965,3 +965,10 @@ that step, the job never removes older builds from the group.
 
 Android builds from CI go to the Play `internal` track
 (`vars.PLAY_STORE_TRACK` is unset), not to production.
+
+## Update (2026-12-22): mail scrolling, dark mode, attachment preview (shipped to main)
+
+- `src/services/mailView.ts` runs inside the message WebView: scales wide mail to fit (floor 0.55, then pans sideways, pinch allowed) and, in dark theme, darkens near-white surfaces and lifts unreadable text to at least WCAG AA.
+- Attachments: tap previews natively (`@react-native-documents/viewer`: QuickLook on iOS), share icon opens the share sheet (`src/services/attachments.ts`). Needs a new native build, not an OTA update.
+- Verified: `npm test` 74/74, `tsc`; Android emulator debug build (dark + fit on a wide mail, PDF opens, share sheet opens).
+- UNKNOWN: anything on iOS (no simulator runtime installed), pinch/sideways pan by gesture, light theme on device.

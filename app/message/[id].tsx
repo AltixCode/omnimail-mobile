@@ -17,6 +17,9 @@ import { WebView } from "react-native-webview";
 import { format, parseISO } from "date-fns";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
+import { viewDocument } from "@react-native-documents/viewer";
+import { handleAttachment, type AttachmentAction } from "../../src/services/attachments";
+import { mailViewScript } from "../../src/services/mailView";
 import {
   ArrowLeft,
   Star,
@@ -31,7 +34,6 @@ import {
   Calendar,
   MoreVertical,
   Check,
-  Download,
   FileText,
   Shield,
   ShieldCheck,
@@ -47,7 +49,6 @@ import { MoveFolderModal } from "../../src/components/MoveFolderModal";
 import { ActionSheet, Sheet, snoozeSheet } from "../../src/components/ActionSheet";
 import { usePreferences } from "../../src/context/PreferencesContext";
 import { contentSecurityPolicy, linkAction, stripActiveContent } from "../../src/services/emailHtml";
-import { safeFileName } from "../../src/services/files";
 import { useTheme } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
 import { dismissMessageNotificationsAsync } from "../../src/services/notifications";
@@ -213,11 +214,10 @@ export default function MessageDetailScreen() {
     string | null
   >(null);
 
-  const handleOpenAttachment = async (att: {
-    id: string;
-    filename: string;
-    contentType: string;
-  }) => {
+  const handleOpenAttachment = async (
+    att: { id: string; filename: string; contentType: string },
+    action: AttachmentAction = "open",
+  ) => {
     try {
       setDownloadingAttachmentId(att.id);
       const serverUrl = await getServerUrl();
@@ -229,28 +229,18 @@ export default function MessageDetailScreen() {
         return;
       }
 
-      const localUri = `${FileSystem.cacheDirectory}${safeFileName(att.filename)}`;
-
-      const res = await FileSystem.downloadAsync(downloadUrl, localUri, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      await handleAttachment(att, action, {
+        cacheDirectory: FileSystem.cacheDirectory!,
+        makeDirectory: (uri) => FileSystem.makeDirectoryAsync(uri, { intermediates: true }),
+        download: (uri) =>
+          FileSystem.downloadAsync(downloadUrl, uri, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          }),
+        view: async (uri, mimeType) => {
+          await viewDocument({ uri, mimeType, grantPermissions: "read" });
+        },
+        share: (uri, mimeType) => Sharing.shareAsync(uri, { mimeType, dialogTitle: att.filename }),
       });
-
-      if (res.status === 200) {
-        if (await Sharing.isAvailableAsync()) {
-          await Sharing.shareAsync(res.uri, {
-            mimeType: att.contentType,
-            dialogTitle: att.filename,
-            UTI: att.contentType,
-          });
-        } else {
-          Alert.alert(
-            "Downloaded",
-            `Attachment saved to device cache:\n${att.filename}`,
-          );
-        }
-      } else {
-        throw new Error(`Server returned HTTP ${res.status}`);
-      }
     } catch (err: any) {
       console.error("Failed to open attachment:", err);
       Alert.alert(
@@ -675,7 +665,7 @@ export default function MessageDetailScreen() {
       <html>
         <head>
           <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(scriptNonce, loadRemoteImages)}">
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
             body {
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -701,26 +691,7 @@ export default function MessageDetailScreen() {
         </head>
         <body>
           ${bodyHtml}
-          <script nonce="${scriptNonce}">
-            function reportHeight() {
-              var h = document.body.scrollHeight;
-              if (window.ReactNativeWebView) {
-                window.ReactNativeWebView.postMessage(String(h));
-              }
-            }
-            reportHeight();
-            window.addEventListener('load', reportHeight);
-            // Images / remote content can resize the body after the initial
-            // load event fires, so keep reporting for a couple of seconds.
-            var reportCount = 0;
-            var reportInterval = setInterval(function () {
-              reportHeight();
-              reportCount += 1;
-              if (reportCount > 10) clearInterval(reportInterval);
-            }, 300);
-            if (window.ResizeObserver) {
-              new ResizeObserver(reportHeight).observe(document.body);
-            }
+          <script nonce="${scriptNonce}">${mailViewScript(isDark)}
           </script>
         </body>
       </html>
@@ -1341,7 +1312,13 @@ export default function MessageDetailScreen() {
                     },
                   ]}
                   scalesPageToFit={false}
-                  scrollEnabled={false}
+                  // The view is as tall as the mail, so this only pans sideways and after a pinch.
+                  scrollEnabled
+                  bounces={false}
+                  overScrollMode="never"
+                  directionalLockEnabled
+                  nestedScrollEnabled
+                  setDisplayZoomControls={false}
                   setSupportMultipleWindows={false}
                   onShouldStartLoadWithRequest={(request) => {
                     const action = linkAction(request.url);
@@ -1438,13 +1415,20 @@ export default function MessageDetailScreen() {
                       · {att.contentType}
                     </Text>
                   </View>
-                  <View style={styles.downloadIconBtn}>
-                    {isDownloading ? (
+                  {isDownloading ? (
+                    <View style={styles.downloadIconBtn}>
                       <ActivityIndicator size="small" color={colors.primary} />
-                    ) : (
-                      <Download size={16} color={colors.textSecondary} />
-                    )}
-                  </View>
+                    </View>
+                  ) : (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityLabel={`Share ${att.filename}`}
+                      onPress={() => handleOpenAttachment(att, "share")}
+                      style={styles.downloadIconBtn}
+                    >
+                      <Share2 size={18} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                  )}
                 </TouchableOpacity>
               );
             })}
@@ -1909,7 +1893,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   downloadIconBtn: {
-    padding: 6,
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
     marginLeft: 6,
   },
   bottomActionBar: {
