@@ -109,6 +109,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Signing script tests
+        run: python3 -B -m unittest discover -s scripts/ci
+
       - name: Compute Dynamic Version
         id: version
         run: |
@@ -152,216 +155,102 @@ jobs:
             pod install --repo-update
           fi
 
+      # Signing needs nothing from the Mac: no keychain, login session or stored
+      # profile. Apple's codesign cannot sign from a daemon runner
+      # (errSecInternalComponent), so rcodesign signs from the p12 secret and
+      # scripts/ci/ios_sign.py issues the App Store profile through the API.
+      - name: Install rcodesign
+        env:
+          RCODESIGN_VERSION: '0.29.0'
+          RCODESIGN_SHA256: d1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a
+        run: |
+          set -euo pipefail
+          name="apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin"
+          work="$RUNNER_TEMP/rcodesign"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/r.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/${name}.tar.gz"
+          echo "${RCODESIGN_SHA256}  $work/r.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$work/r.tar.gz" -C "$work"
+          echo "RCODESIGN=$work/$name/rcodesign" >> "$GITHUB_ENV"
+
+      - name: Prepare signing
+        env:
+          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${IOS_CERTIFICATE_P12_BASE64:?missing IOS_CERTIFICATE_P12_BASE64}"
+          : "${IOS_CERTIFICATE_PASSWORD:?missing IOS_CERTIFICATE_PASSWORD}"
+          umask 077
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir"
+          printf '%s' "$IOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$dir/org.p12"
+          openssl rand -base64 24 | tr -d '\n' > "$dir/dist.pw"
+          NEW_P12_PASSWORD="$(cat "$dir/dist.pw")" \
+            python3 -B scripts/ci/ios_sign.py clean-p12 --p12 "$dir/org.p12" --out "$dir/dist.p12"
+          rm -f "$dir/org.p12"
+          serial="$(/usr/bin/openssl pkcs12 -in "$dir/dist.p12" -nokeys -passin "file:$dir/dist.pw" \
+            | /usr/bin/openssl x509 -noout -serial | sed 's/^serial=//')"
+          echo "CERT_SERIAL=$serial" >> "$GITHUB_ENV"
+          # Prove the identity signs before spending a long archive on it.
+          cp /usr/bin/true "$dir/probe"
+          "$RCODESIGN" sign --p12-file "$dir/dist.p12" --p12-password-file "$dir/dist.pw" \
+            --timestamp-url none "$dir/probe" >/dev/null
+          codesign --verify --strict "$dir/probe"
+
       - name: Build & Export Signed iOS IPA
         env:
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER }}
-          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p build/output
           SCHEME=$(ls ios | grep .xcodeproj | head -n 1 | sed 's/.xcodeproj//')
           echo "Building iOS Scheme: $SCHEME"
+          xcodebuild archive \
+            -workspace "ios/${SCHEME}.xcworkspace" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "build/${SCHEME}.xcarchive" \
+            -derivedDataPath "build/DerivedData" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO
+          app=$(find "build/${SCHEME}.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -1)
+          [ -n "$app" ] || { echo "::error::the archive has no app"; exit 1; }
+          python3 -B scripts/ci/ios_sign.py profiles --app "$app" \
+            --cert-serial "$CERT_SERIAL" --out build/profiles/signing.json
+          python3 -B scripts/ci/ios_sign.py sign --app "$app" \
+            --signing build/profiles/signing.json --ios-dir ios --rcodesign "$RCODESIGN" \
+            --p12 "$RUNNER_TEMP/signing/dist.p12" --p12-password-file "$RUNNER_TEMP/signing/dist.pw" \
+            --ipa "build/output/${APP_NAME}-${APP_VERSION}.ipa"
 
-          : "${APP_STORE_CONNECT_API_KEY_CONTENT:?Missing APP_STORE_CONNECT_API_KEY_CONTENT}"
-          : "${APP_STORE_CONNECT_API_KEY_ID:?Missing APP_STORE_CONNECT_API_KEY_ID}"
-          : "${APP_STORE_CONNECT_API_KEY_ISSUER:?Missing APP_STORE_CONNECT_API_KEY_ISSUER}"
-
-          # A self-hosted runner started by launchd does not inherit the
-          # interactive session's keychain access, so `codesign` fails with
-          # errSecInternalComponent. The primary path imports the signing
-          # certificate into a job-scoped keychain instead -- created and
-          # deleted within this same job, password never needing to match
-          # anything on the machine. Three-way fallback, each guarded by its
-          # own success check, mirrors the rest of the fleet (see
-          # mobile_expo_apps/klondo/.github/workflows/deploy.yml for the full
-          # rationale of each branch).
-          P12_SIGNING_OK=0
-          if [ -n "${IOS_CERTIFICATE_P12_BASE64:-}" ]; then
-            if [ -z "${IOS_CERTIFICATE_PASSWORD:-}" ]; then
-              echo "::warning::IOS_CERTIFICATE_P12_BASE64 is set but IOS_CERTIFICATE_PASSWORD is missing -- falling back to the legacy keychain path."
-            else
-              SIGNING_KEYCHAIN="$RUNNER_TEMP/signing-$$.keychain-db"
-              SIGNING_KEYCHAIN_PW="$(openssl rand -base64 24)"
-              if printf '%s' "$IOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing-cert.p12" \
-                && security create-keychain -p "$SIGNING_KEYCHAIN_PW" "$SIGNING_KEYCHAIN" \
-                && security set-keychain-settings -lut 21600 "$SIGNING_KEYCHAIN" \
-                && security unlock-keychain -p "$SIGNING_KEYCHAIN_PW" "$SIGNING_KEYCHAIN" \
-                && security import "$RUNNER_TEMP/signing-cert.p12" -k "$SIGNING_KEYCHAIN" \
-                     -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security \
-                && { \
-                     for wwdr_url in \
-                       https://www.apple.com/certificateauthority/AppleWWDRCAG2.cer \
-                       https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer \
-                       https://www.apple.com/certificateauthority/AppleWWDRCAG4.cer \
-                       https://www.apple.com/certificateauthority/AppleWWDRCAG5.cer \
-                       https://www.apple.com/certificateauthority/AppleWWDRCAG6.cer \
-                     ; do
-                       curl -fsSL "$wwdr_url" -o "$RUNNER_TEMP/wwdr.cer" 2>/dev/null \
-                         && security import "$RUNNER_TEMP/wwdr.cer" -k "$SIGNING_KEYCHAIN" \
-                              -T /usr/bin/codesign -T /usr/bin/security 2>/dev/null
-                     done
-                     rm -f "$RUNNER_TEMP/wwdr.cer"
-                     true; } \
-                && security set-key-partition-list -S apple-tool:,apple:,codesign: \
-                     -s -k "$SIGNING_KEYCHAIN_PW" "$SIGNING_KEYCHAIN" >/dev/null \
-                && security list-keychains -d user -s "$SIGNING_KEYCHAIN"
-              then
-                echo "SIGNING_KEYCHAIN=$SIGNING_KEYCHAIN" >> "$GITHUB_ENV"
-                P12_SIGNING_OK=1
-                echo "Imported signing certificate into a job-scoped keychain."
-              else
-                echo "::warning::Ephemeral-keychain import failed -- falling back to the legacy login-keychain unlock."
-                security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
-              fi
-              rm -f "$RUNNER_TEMP/signing-cert.p12"
-            fi
-          fi
-
-          if [ "$P12_SIGNING_OK" != "1" ]; then
-            if [ -n "${MACOS_KEYCHAIN_PASSWORD:-}" ]; then
-              KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
-              if ! security unlock-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"; then
-                echo "::error::Failed to unlock the login keychain with MACOS_KEYCHAIN_PASSWORD. Set IOS_CERTIFICATE_P12_BASE64/IOS_CERTIFICATE_PASSWORD so this repo stops depending on any one machine's keychain password."
-                exit 1
-              fi
-              security set-key-partition-list -S apple-tool:,apple:,codesign: \
-                -s -k "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null 2>&1 || true
-              echo "::warning::Using legacy login-keychain unlock -- set IOS_CERTIFICATE_P12_BASE64/IOS_CERTIFICATE_PASSWORD to stop depending on this Mac's own password."
-            else
-              echo "::warning::Neither IOS_CERTIFICATE_P12_BASE64 nor MACOS_KEYCHAIN_PASSWORD is set. Proceeding on the assumption this Mac's keychain is already unlocked and reachable."
-            fi
-          fi
-
-          # Two signing setups, because the two minis behind the ios-signing
-          # label need different ones and a job cannot choose its host.
-          #  1. Plain automatic signing: what built every TestFlight build up to
-          #     56 on Sarah-mac-mini. There the identity Xcode picks ("Apple
-          #     Development: Created via API") is not in the ephemeral keychain,
-          #     so pinning codesign to that keychain fails with "no identity
-          #     found" (runs 108-109, 2026-12-08).
-          #  2. Codesign pinned to the ephemeral keychain: tried only when 1
-          #     fails, for Atas-Mac-Mini, whose login-keychain identity cannot
-          #     be used from the runner ("unable to build chain to self-signed
-          #     root", run 105).
-          AUTH_KEY="$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
-          printf '%s' "$APP_STORE_CONNECT_API_KEY_CONTENT" > "$AUTH_KEY"
-          chmod 600 "$AUTH_KEY"
-          AUTH_ARGS=()
-          if [ -s "$AUTH_KEY" ]; then
-            AUTH_ARGS=(-allowProvisioningUpdates
-              -authenticationKeyPath "$AUTH_KEY"
-              -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID"
-              -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_KEY_ISSUER")
-          fi
-
-          archive() {
-            rm -rf "build/${SCHEME}.xcarchive"
-            xcodebuild archive \
-              -workspace "ios/${SCHEME}.xcworkspace" \
-              -scheme "$SCHEME" \
-              -configuration Release \
-              -destination "generic/platform=iOS" \
-              -archivePath "build/${SCHEME}.xcarchive" \
-              -derivedDataPath "build/DerivedData" \
-              "${AUTH_ARGS[@]}" \
-              CODE_SIGN_STYLE=Automatic \
-              COMPILER_INDEX_STORE_ENABLE=NO \
-              DEVELOPMENT_TEAM="8Q8Y559285" \
-              "$@"
-          }
-
-          echo "Archiving (automatic signing, ${#AUTH_ARGS[@]} auth args)..."
-          if ! archive; then
-            if [ "$P12_SIGNING_OK" = "1" ] && [ -n "${SIGNING_KEYCHAIN:-}" ]; then
-              echo "::warning::archive failed; retrying with codesign pinned to the ephemeral keychain"
-              security default-keychain -d user -s "$SIGNING_KEYCHAIN"
-              archive "OTHER_CODE_SIGN_FLAGS=--keychain $SIGNING_KEYCHAIN" "CODE_SIGN_KEYCHAIN=$SIGNING_KEYCHAIN"
-            else
-              exit 1
-            fi
-          fi
-
-          cat << 'PLIST_EOF' > build/exportOptions.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>method</key>
-              <string>app-store-connect</string>
-              <key>teamID</key>
-              <string>8Q8Y559285</string>
-              <key>signingStyle</key>
-              <string>automatic</string>
-              <key>stripSwiftSymbols</key>
-              <true/>
-              <key>uploadSymbols</key>
-              <true/>
-              <key>destination</key>
-              <string>export</string>
-          </dict>
-          </plist>
-          PLIST_EOF
-
-          if [ -f "$AUTH_KEY" ]; then
-            xcodebuild -exportArchive \
-              -archivePath "build/${SCHEME}.xcarchive" \
-              -exportPath "build/output" \
-              -exportOptionsPlist "build/exportOptions.plist" \
-              -allowProvisioningUpdates \
-              -authenticationKeyPath "$AUTH_KEY" \
-              -authenticationKeyID "$APP_STORE_CONNECT_API_KEY_ID" \
-              -authenticationKeyIssuerID "$APP_STORE_CONNECT_API_KEY_ISSUER"
-          else
-            xcodebuild -exportArchive \
-              -archivePath "build/${SCHEME}.xcarchive" \
-              -exportPath "build/output" \
-              -exportOptionsPlist "build/exportOptions.plist"
-          fi
-
-          RAW_IPA=$(find build/output -name "*.ipa" 2>/dev/null | head -n 1)
-          if [ -n "$RAW_IPA" ] && [ -f "$RAW_IPA" ]; then
-            cp "$RAW_IPA" "build/output/${APP_NAME}-${APP_VERSION}.ipa"
-            echo "Successfully generated IPA at build/output/${APP_NAME}-${APP_VERSION}.ipa"
-          else
-            echo "::error::No IPA generated in build/output"
-            exit 1
-          fi
-
-      - name: Upload to TestFlight
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.submit_to_stores == true) || vars.ENABLE_STORE_UPLOADS == 'true' }}
+      # Apple's own checks of the package, whether or not this run uploads it.
+      - name: Validate IPA with App Store Connect
         env:
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER }}
         run: |
-          : "${APP_STORE_CONNECT_API_KEY_CONTENT:?Missing APP_STORE_CONNECT_API_KEY_CONTENT}"
-          : "${APP_STORE_CONNECT_API_KEY_ID:?Missing APP_STORE_CONNECT_API_KEY_ID}"
-          : "${APP_STORE_CONNECT_API_KEY_ISSUER:?Missing APP_STORE_CONNECT_API_KEY_ISSUER}"
-          # altool does NOT accept a path to the key -- given --apiKey it
-          # searches four fixed directories and nowhere else, and it resolves
-          # "~" via the OS's real home directory (NSHomeDirectory/getpwuid),
-          # NOT via bash's $HOME env var. $HOME is also not always exported
-          # into job steps by this runner, so falling back to $HOME (or worse,
-          # $RUNNER_TEMP) writes the key somewhere altool will never look --
-          # it fails with "AuthKey file... could not be found" even though
-          # the file exists. Ask macOS directly for the real home directory
-          # instead, matching exactly what altool itself resolves.
-          REAL_HOME=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $NF}')
-          : "${REAL_HOME:=$HOME}"
-          : "${REAL_HOME:=${RUNNER_TEMP:-/tmp}}"
-          API_KEY_DIR="$REAL_HOME/.appstoreconnect/private_keys"
-          mkdir -p "$API_KEY_DIR"
-          API_KEY_PATH="$API_KEY_DIR/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
-          printf '%s' "$APP_STORE_CONNECT_API_KEY_CONTENT" > "$API_KEY_PATH"
-          chmod 600 "$API_KEY_PATH"
-          TARGET_IPA=$(find build/output -name "*.ipa" 2>/dev/null | head -n 1)
-          [ -n "$TARGET_IPA" ] && [ -f "$TARGET_IPA" ] || { echo "::error::IPA missing"; exit 1; }
-          xcrun altool --upload-app -f "$TARGET_IPA" -t ios \
-            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
-            --apiIssuer "$APP_STORE_CONNECT_API_KEY_ISSUER"
+          set -euo pipefail
+          # altool searches ./private_keys; keeping the key in the workspace means
+          # nothing is left on the Mac and no other job's key is touched.
+          mkdir -p private_keys
+          (umask 077; printf '%s' "$APP_STORE_CONNECT_API_KEY_CONTENT" > "private_keys/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8")
+          xcrun altool --validate-app -f "build/output/${APP_NAME}-${APP_VERSION}.ipa" -t ios \
+            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_API_KEY_ISSUER"
+
+      - name: Upload to TestFlight
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.submit_to_stores == true) || vars.ENABLE_STORE_UPLOADS == 'true' }}
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER }}
+        run: |
+          set -euo pipefail
+          xcrun altool --upload-app -f "build/output/${APP_NAME}-${APP_VERSION}.ipa" -t ios \
+            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_API_KEY_ISSUER"
 
       - name: Stash iOS Artifacts
         if: github.server_url == 'https://github.com'
@@ -375,13 +264,8 @@ jobs:
       - name: Release the disk this build took
         if: always()
         run: |
-          rm -rf node_modules ios android build || true
+          rm -rf node_modules ios android build private_keys "$RUNNER_TEMP/signing" "$RUNNER_TEMP/rcodesign" || true
           echo "free after cleanup: $(df -Pk / | awk 'NR==2 {print int($4/1024/1024)}')G"
-          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
-            security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
-            security list-keychains -d user -s login.keychain-db 2>/dev/null || true
-            security default-keychain -d user -s login.keychain-db 2>/dev/null || true
-          fi
 
   testflight-internal:
     name: TestFlight Internal Testers
