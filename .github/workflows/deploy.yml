@@ -142,6 +142,7 @@ jobs:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
         run: |
+          command -v pod >/dev/null || brew install cocoapods
           cd ios
           # One of the self-hosted macOS runners (Atas-Mac-mini) runs its
           # forgejo-runner launchd daemon as root, and CocoaPods refuses to
