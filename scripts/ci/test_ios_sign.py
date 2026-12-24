@@ -1,4 +1,5 @@
-import os, pathlib, plistlib, subprocess, tempfile, unittest
+import io, os, pathlib, plistlib, subprocess, tempfile, unittest, urllib.error
+from unittest import mock
 
 import ios_sign
 
@@ -102,6 +103,45 @@ class ProfileFor(unittest.TestCase):
         apple = FakeApple([profile("old", "INVALID", "CERT", "B")])
         self.assertEqual(ios_sign.profile_for(apple, self.bundle, {"id": "CERT"})["id"], "new")
         self.assertIn(("DELETE", "/profiles/old"), apple.calls)
+
+
+class Retry(unittest.TestCase):
+    """A dropped connection to Apple must not fail a half-hour build."""
+
+    def call(self, method, outcomes):
+        self.sent = []
+
+        def urlopen(request, timeout):
+            self.sent.append(request.get_method())
+            outcome = outcomes[len(self.sent) - 1]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return io.BytesIO(outcome)
+
+        apple = ios_sign.Apple("k", "i", "pem")
+        apple.token = lambda: "t"
+        try:
+            with mock.patch.object(ios_sign.urllib.request, "urlopen", urlopen), mock.patch.object(ios_sign.time, "sleep"):
+                return apple.call(method, "/x")
+        finally:
+            apple.close()
+
+    def test_a_read_is_retried(self):
+        dropped = [urllib.error.URLError(OSError("tls")), TimeoutError(), b'{"a": 1}']
+        self.assertEqual(self.call("GET", dropped), {"a": 1})
+        self.assertEqual(len(self.sent), 3)
+
+    def test_a_write_is_retried_only_when_it_never_left(self):
+        self.call("POST", [urllib.error.URLError(ConnectionRefusedError()), b"{}"])
+        self.assertEqual(len(self.sent), 2)
+        with self.assertRaises(SystemExit):
+            self.call("POST", [urllib.error.URLError(TimeoutError()), b"{}"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_it_gives_up(self):
+        with self.assertRaisesRegex(SystemExit, "GET .*/x"):
+            self.call("GET", [urllib.error.URLError(OSError("down"))] * 9)
+        self.assertEqual(len(self.sent), 5)
 
 
 class CleanP12(unittest.TestCase):

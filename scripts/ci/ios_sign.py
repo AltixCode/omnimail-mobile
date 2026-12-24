@@ -36,6 +36,7 @@ import urllib.parse
 import urllib.request
 
 API = "https://api.appstoreconnect.apple.com/v1"
+ATTEMPTS = 5
 NESTED_CODE = (".framework", ".dylib", ".appex", ".xpc")
 OPENSSL = "/usr/bin/openssl" if os.path.exists("/usr/bin/openssl") else "openssl"
 
@@ -87,17 +88,25 @@ class Apple:
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         url = path if path.startswith("https://") else API + path
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token()}")
-        if data is not None:
-            request.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                raw = response.read()
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode(errors="replace")[:400]
-            raise SystemExit(f"{method} {url} -> {error.code}: {detail}") from None
-        return json.loads(raw) if raw else {}
+        for attempt in range(1, ATTEMPTS + 1):
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("Authorization", f"Bearer {self.token()}")
+            if data is not None:
+                request.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    raw = response.read()
+                return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode(errors="replace")[:400]
+                raise SystemExit(f"{method} {url} -> {error.code}: {detail}") from None
+            except OSError as error:
+                # A write that may have reached Apple is not sent twice.
+                never_sent = isinstance(getattr(error, "reason", None), ConnectionRefusedError)
+                if attempt == ATTEMPTS or not (method == "GET" or never_sent):
+                    raise SystemExit(f"{method} {url} -> {error}") from None
+                print(f"{method} {url} -> {error}; retrying")
+                time.sleep(5 * attempt)
 
 
 def q(value: str) -> str:
