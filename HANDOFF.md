@@ -972,3 +972,14 @@ Android builds from CI go to the Play `internal` track
 - Attachments: tap previews natively (`@react-native-documents/viewer`: QuickLook on iOS), share icon opens the share sheet (`src/services/attachments.ts`). Needs a new native build, not an OTA update.
 - Verified: `npm test` 74/74, `tsc`; Android emulator debug build (dark + fit on a wide mail, PDF opens, share sheet opens).
 - UNKNOWN: anything on iOS (no simulator runtime installed), pinch/sideways pan by gesture, light theme on device.
+
+## Update (2026-12-24): iOS signing moved into the pipeline
+
+- `deploy.yml` builds the archive unsigned and signs it with `rcodesign` through
+  `scripts/ci/ios_sign.py` (tests: `python3 -B -m unittest discover -s scripts/ci`).
+  No keychain or per-Mac setup is used. This replaces the earlier notes about
+  keychain unlocking and runner-specific signing failures.
+- Proven on Atas-Mac-Mini (build 87 on TestFlight, run 130), Sarah-mac-mini and
+  Atas-Work-Macbook-Pro (validated by App Store Connect, not uploaded).
+- A new capability on the app needs it enabled on the App ID; the job then
+  replaces its own profile, or fails naming the missing entitlement.
