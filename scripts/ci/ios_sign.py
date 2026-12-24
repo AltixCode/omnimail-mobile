@@ -12,6 +12,7 @@ Ported from Aetherfin's Scripts/ci/appstore_signing.py.
     ios_sign.py profiles --app <X.app> --cert-serial <hex> --out build/signing.json
     ios_sign.py sign --app <X.app> --signing build/signing.json --ios-dir ios \\
         --rcodesign <path> --p12 dist.p12 --p12-password-file <path> --ipa out.ipa
+    ios_sign.py testers --bundle-id <id> --build <number>
 
 Environment: APP_STORE_CONNECT_API_KEY_ID, _ISSUER, _CONTENT (profiles);
 IOS_CERTIFICATE_PASSWORD, NEW_P12_PASSWORD (clean-p12).
@@ -109,6 +110,14 @@ class Apple:
                 time.sleep(5 * attempt)
 
 
+def apple_from_env() -> Apple:
+    return Apple(
+        os.environ["APP_STORE_CONNECT_API_KEY_ID"],
+        os.environ["APP_STORE_CONNECT_API_KEY_ISSUER"],
+        os.environ["APP_STORE_CONNECT_API_KEY_CONTENT"],
+    )
+
+
 def q(value: str) -> str:
     return urllib.parse.quote(value, safe="")
 
@@ -156,7 +165,94 @@ def profile_for(apple: Apple, bundle: dict, cert: dict) -> dict:
     return apple.call("GET", f"/profiles/{created['id']}")["data"]
 
 
+# --- TestFlight ----------------------------------------------------------------
+
+
+def app_record(apple: Apple, bundle_id: str) -> str | None:
+    # filter[bundleId] also returns ids that merely start with this one.
+    found = apple.call("GET", f"/apps?filter[bundleId]={q(bundle_id)}&limit=200").get("data", [])
+    return next((a["id"] for a in found if a["attributes"]["bundleId"] == bundle_id), None)
+
+
+def uploaded_builds(apple: Apple, bundle_id: str) -> list[str]:
+    app = app_record(apple, bundle_id)
+    if app is None:
+        return []
+    url = f"/builds?filter[app]={app}&sort=-uploadedDate&limit=200&fields[builds]=version"
+    return [b["attributes"]["version"] for b in apple.call("GET", url).get("data", [])]
+
+
+def build_number(current: str, uploaded: list[str]) -> str:
+    """What Xcode's export did: never offer Apple a number it has already passed."""
+
+    def parts(version: str) -> list[int]:
+        return [int(p) for p in version.split(".")]
+
+    highest = max(uploaded, key=parts, default=None)
+    if highest is None or parts(current) > parts(highest):
+        return current
+    *head, last = parts(highest)
+    return ".".join(map(str, [*head, last + 1]))
+
+
+def link_testers(apple: Apple, bundle_id: str, build: str, attempts: int = 30) -> str:
+    """An upload is not availability: put the build in the internal group."""
+    app = app_record(apple, bundle_id)
+    if app is None:
+        raise SystemExit(f"App Store Connect has no app for {bundle_id}")
+    groups = apple.call("GET", f"/apps/{app}/betaGroups").get("data", [])
+    group = next((g for g in groups if g["attributes"]["isInternalGroup"]), None)
+    if group is None:
+        raise SystemExit(f"{bundle_id} has no internal TestFlight group")
+
+    for attempt in range(1, attempts + 1):
+        found = apple.call("GET", f"/builds?filter[app]={app}&filter[version]={q(build)}").get("data", [])
+        if found:
+            break
+        print(f"build {build} is not listed yet ({attempt}/{attempts})")
+        time.sleep(30)
+    else:
+        raise SystemExit(f"Apple never listed build {build}")
+    new = found[0]["id"]
+
+    name = group["attributes"].get("name")
+    if group["attributes"].get("hasAccessToAllBuilds"):
+        print(f"group '{name}' already receives every build")
+    else:
+        url = f"/betaGroups/{group['id']}/relationships/builds"
+        listed = apple.call("GET", f"/betaGroups/{group['id']}/builds?limit=50").get("data", [])
+        older = [b["id"] for b in listed]
+        # Added first, so a failure never leaves the group with nothing.
+        if new not in older:
+            apple.call("POST", url, {"data": [{"type": "builds", "id": new}]})
+        stale = [{"type": "builds", "id": i} for i in older if i != new]
+        if stale:
+            apple.call("DELETE", url, {"data": stale})
+        print(f"build {build} is in group '{name}'; removed {len(stale)} older")
+    state = apple.call("GET", f"/builds/{new}/buildBetaDetail")["data"]["attributes"]["internalBuildState"]
+    print(f"internal state: {state}")
+    return state
+
+
 # --- the app bundle ------------------------------------------------------------
+
+
+def raise_build_number(app: pathlib.Path, uploaded: list[str]) -> None:
+    """Sets the number on the app and its extensions, and tells later steps."""
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    number = build_number(str(info["CFBundleVersion"]), uploaded)
+    if number != info["CFBundleVersion"]:
+        print(f"build number {info['CFBundleVersion']} is taken; using {number}")
+    for bundle in [app, *app.rglob("*.appex")]:
+        path = bundle / "Info.plist"
+        data = path.read_bytes()
+        plist = plistlib.loads(data)
+        plist["CFBundleVersion"] = number
+        fmt = plistlib.FMT_BINARY if data.startswith(b"bplist") else plistlib.FMT_XML
+        path.write_bytes(plistlib.dumps(plist, fmt=fmt))
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a") as env:
+            env.write(f"IPA_BUILD={number}\nIPA_BUNDLE_ID={info['CFBundleIdentifier']}\n")
 
 
 def bundle_id_of(bundle: pathlib.Path) -> str:
@@ -320,11 +416,7 @@ def cmd_clean_p12(args: argparse.Namespace) -> int:
 
 
 def cmd_profiles(args: argparse.Namespace) -> int:
-    apple = Apple(
-        os.environ["APP_STORE_CONNECT_API_KEY_ID"],
-        os.environ["APP_STORE_CONNECT_API_KEY_ISSUER"],
-        os.environ["APP_STORE_CONNECT_API_KEY_CONTENT"],
-    )
+    apple = apple_from_env()
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -345,6 +437,17 @@ def cmd_profiles(args: argparse.Namespace) -> int:
             result[bundle_id] = str(path.resolve())
             print(f"{bundle_id}: profile '{attrs['name']}' expires {attrs.get('expirationDate')}")
         out.write_text(json.dumps(result, indent=2))
+        app = pathlib.Path(args.app)
+        raise_build_number(app, uploaded_builds(apple, bundle_id_of(app)))
+        return 0
+    finally:
+        apple.close()
+
+
+def cmd_testers(args: argparse.Namespace) -> int:
+    apple = apple_from_env()
+    try:
+        link_testers(apple, args.bundle_id, args.build)
         return 0
     finally:
         apple.close()
@@ -421,6 +524,7 @@ def main() -> int:
             p.add_argument(flag, required=True)
         p.set_defaults(func=func)
 
+    command("testers", cmd_testers, "--bundle-id", "--build")
     command("clean-p12", cmd_clean_p12, "--p12", "--out")
     command("profiles", cmd_profiles, "--app", "--cert-serial", "--out")
     command("sign", cmd_sign, "--app", "--signing", "--ios-dir", "--rcodesign", "--p12",

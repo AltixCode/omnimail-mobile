@@ -144,6 +144,91 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(self.sent), 5)
 
 
+class BuildNumber(unittest.TestCase):
+    """Xcode's export used to raise the number past Apple's; nothing else does now."""
+
+    def test_a_higher_number_is_kept(self):
+        self.assertEqual(ios_sign.build_number("44", ["17", "12"]), "44")
+        self.assertEqual(ios_sign.build_number("5", []), "5")
+
+    def test_a_used_or_lower_number_goes_one_past_the_highest(self):
+        self.assertEqual(ios_sign.build_number("1", ["9", "17"]), "18")
+        self.assertEqual(ios_sign.build_number("17", ["17"]), "18")
+        self.assertEqual(ios_sign.build_number("1.2.0", ["1.10.0", "1.9"]), "1.10.1")
+
+    def test_only_this_apps_uploads_count(self):
+        class Apple:
+            def call(self, method, path, body=None):
+                if path.startswith("/apps?"):
+                    return {"data": [{"id": "1", "attributes": {"bundleId": "com.x.app.other"}},
+                                     {"id": "2", "attributes": {"bundleId": "com.x.app"}}]}
+                assert "filter[app]=2" in path, path
+                return {"data": [{"attributes": {"version": "7"}}]}
+
+        self.assertEqual(ios_sign.uploaded_builds(Apple(), "com.x.app"), ["7"])
+
+    def test_app_and_extensions_get_the_same_number_and_ci_is_told(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = pathlib.Path(tmp) / "A.app"
+            appex = app / "PlugIns" / "W.appex"
+            appex.mkdir(parents=True)
+            for folder in (app, appex):
+                (folder / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "1", "Keep": "me", "CFBundleIdentifier": "com.x.app"}))
+            env = pathlib.Path(tmp) / "env"
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": str(env)}):
+                ios_sign.raise_build_number(app, ["17"])
+            for folder in (app, appex):
+                info = plistlib.loads((folder / "Info.plist").read_bytes())
+                self.assertEqual((info["CFBundleVersion"], info["Keep"]), ("18", "me"))
+            self.assertEqual(env.read_text(), "IPA_BUILD=18\nIPA_BUNDLE_ID=com.x.app\n")
+
+
+class TesterApple:
+    def __init__(self, all_builds=False, ready_after=0, linked=("old",)):
+        self.all_builds, self.ready_after, self.linked, self.writes = all_builds, ready_after, list(linked), []
+
+    def call(self, method, path, body=None):
+        if method != "GET":
+            self.writes.append((method, [b["id"] for b in body["data"]]))
+            return {}
+        if path.startswith("/apps?"):
+            return {"data": [{"id": "A", "attributes": {"bundleId": "com.x.app"}}]}
+        if "/betaGroups?" in path or path.endswith("/betaGroups"):
+            return {"data": [
+                {"id": "E", "attributes": {"isInternalGroup": False, "name": "Outside"}},
+                {"id": "G", "attributes": {"isInternalGroup": True, "name": "Team",
+                                           "hasAccessToAllBuilds": self.all_builds}}]}
+        if path.startswith("/builds?"):
+            assert "filter[version]=18" in path, path
+            self.ready_after -= 1
+            return {"data": [] if self.ready_after >= 0 else [{"id": "new"}]}
+        if path.startswith("/betaGroups/G/builds"):
+            return {"data": [{"id": i} for i in self.linked]}
+        if path == "/builds/new/buildBetaDetail":
+            return {"data": {"attributes": {"internalBuildState": "IN_BETA_TESTING"}}}
+        raise AssertionError(path)
+
+
+class Testers(unittest.TestCase):
+    def link(self, apple):
+        with mock.patch.object(ios_sign.time, "sleep"):
+            return ios_sign.link_testers(apple, "com.x.app", "18")
+
+    def test_the_build_is_added_before_older_ones_are_removed(self):
+        apple = TesterApple(ready_after=2)
+        self.assertEqual(self.link(apple), "IN_BETA_TESTING")
+        self.assertEqual(apple.writes, [("POST", ["new"]), ("DELETE", ["old"])])
+
+    def test_a_group_with_every_build_is_left_alone(self):
+        apple = TesterApple(all_builds=True)
+        self.link(apple)
+        self.assertEqual(apple.writes, [])
+
+    def test_a_build_apple_never_shows_fails(self):
+        with self.assertRaisesRegex(SystemExit, "18"):
+            self.link(TesterApple(ready_after=999))
+
+
 class CleanP12(unittest.TestCase):
     """A p12 with two identities comes out holding only the distribution one."""
 
