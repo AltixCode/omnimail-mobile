@@ -358,7 +358,9 @@ jobs:
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          # Not temurin: Adoptium took its download API offline on 2026-12-24
+          # after a breach of its build systems.
+          distribution: 'zulu'
           java-version: '17'
 
       - name: Setup Android SDK
