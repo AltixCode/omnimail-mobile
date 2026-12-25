@@ -15,10 +15,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { WebView } from "react-native-webview";
 import { format, parseISO } from "date-fns";
-import * as FileSystem from "expo-file-system/legacy";
-import * as Sharing from "expo-sharing";
-import { viewDocument } from "@react-native-documents/viewer";
-import { handleAttachment, type AttachmentAction } from "../../src/services/attachments";
+import * as Print from "expo-print";
+import type { AttachmentAction } from "../../src/services/attachments";
+import { openServerFile } from "../../src/services/serverFile";
 import { mailViewScript } from "../../src/services/mailView";
 import {
   ArrowLeft,
@@ -53,8 +52,11 @@ import { useTheme } from "../../src/context/ThemeContext";
 import { useAuth } from "../../src/context/AuthContext";
 import { dismissMessageNotificationsAsync } from "../../src/services/notifications";
 import { api } from "../../src/services/api";
-import { runAction } from "../../src/services/feedback";
-import { getServerUrl, getAuthToken } from "../../src/services/storage";
+import { errorMessage, runAction, toast } from "../../src/services/feedback";
+import { getServerUrl } from "../../src/services/storage";
+import { printableHtml } from "../../src/services/print";
+import { undoFiling } from "../../src/services/filing";
+import type { FilingAction } from "../../src/services/undo";
 import { resolveReplyRecipients } from "../../src/services/reply";
 import { translateEmailMessage } from "../../src/services/translate";
 import { MessageDetail, MailAccount, TranslationResult } from "../../src/types";
@@ -220,27 +222,12 @@ export default function MessageDetailScreen() {
   ) => {
     try {
       setDownloadingAttachmentId(att.id);
-      const serverUrl = await getServerUrl();
-      const token = await getAuthToken();
-      const downloadUrl = `${serverUrl}/api/attachments/${att.id}`;
-
       if (Platform.OS === "web") {
-        window.open(downloadUrl, "_blank");
+        window.open(`${await getServerUrl()}/api/attachments/${att.id}`, "_blank");
         return;
       }
 
-      await handleAttachment(att, action, {
-        cacheDirectory: FileSystem.cacheDirectory!,
-        makeDirectory: (uri) => FileSystem.makeDirectoryAsync(uri, { intermediates: true }),
-        download: (uri) =>
-          FileSystem.downloadAsync(downloadUrl, uri, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          }),
-        view: async (uri, mimeType) => {
-          await viewDocument({ uri, mimeType, grantPermissions: "read" });
-        },
-        share: (uri, mimeType) => Sharing.shareAsync(uri, { mimeType, dialogTitle: att.filename }),
-      });
+      await openServerFile(`/api/attachments/${att.id}`, att, action);
     } catch (err: any) {
       console.error("Failed to open attachment:", err);
       Alert.alert(
@@ -256,13 +243,19 @@ export default function MessageDetailScreen() {
    * Runs a server action with toast feedback (auto-retry, Retry button) and
    * leaves the screen when it worked, now or after a later Retry.
    */
-  const doAndGoBack = async <T,>(label: string, success: string, run: () => Promise<T>) => {
+  const doAndGoBack = async <T,>(
+    label: string,
+    success: string,
+    run: () => Promise<T>,
+    filing?: FilingAction,
+  ) => {
     if (!message) return;
     try {
       setActionLoading(true);
       const ok = await runAction({
         label,
         success,
+        successAction: filing ? undoFiling(filing, [message], { forever: filing === "trash" && inTrash }) : null,
         accountId: message.accountId,
         run,
         onRetrySuccess: () => router.back(),
@@ -311,14 +304,17 @@ export default function MessageDetailScreen() {
     if (!message) return;
     const action = isSpam ? "inbox" : "spam";
     const label = isSpam ? "Move to Inbox" : "Report spam";
-    await doAndGoBack(label, isSpam ? "Moved to Inbox" : "Reported as spam", () =>
-      api.messages.batch([message.id], action),
+    await doAndGoBack(
+      label,
+      isSpam ? "Moved to Inbox" : "Reported as spam",
+      () => api.messages.batch([message.id], action),
+      action,
     );
   };
 
   const handleArchive = async () => {
     if (!message) return;
-    await doAndGoBack("Archive", "Archived", () => api.messages.batch([message.id], "archive"));
+    await doAndGoBack("Archive", "Archived", () => api.messages.batch([message.id], "archive"), "archive");
   };
 
   const handleMoveToFolder = async (
@@ -326,7 +322,7 @@ export default function MessageDetailScreen() {
     folderId?: string,
   ) => {
     if (!message) return;
-    await doAndGoBack("Move", "Moved", () => api.messages.batch([message.id], action, folderId));
+    await doAndGoBack("Move", "Moved", () => api.messages.batch([message.id], action, folderId), action);
   };
 
   const inTrash = Boolean(
@@ -336,8 +332,11 @@ export default function MessageDetailScreen() {
   const handleDelete = async () => {
     if (!message) return;
     const run = () =>
-      doAndGoBack("Delete", inTrash ? "Deleted forever" : "Moved to Trash", () =>
-        api.messages.delete(message.id),
+      doAndGoBack(
+        "Delete",
+        inTrash ? "Deleted forever" : "Moved to Trash",
+        () => api.messages.batch([message.id], "trash"),
+        "trash",
       );
     if (!inTrash && !preferences.confirmDelete) {
       await run();
@@ -362,8 +361,11 @@ export default function MessageDetailScreen() {
     if (!message) return;
     setSheet(
       snoozeSheet((until) =>
-        doAndGoBack("Snooze", "Snoozed", () =>
-          api.messages.batch([message.id], "snooze", undefined, until.toISOString()),
+        doAndGoBack(
+          "Snooze",
+          "Snoozed",
+          () => api.messages.batch([message.id], "snooze", undefined, until.toISOString()),
+          "snooze",
         ),
       ),
     );
@@ -408,6 +410,52 @@ export default function MessageDetailScreen() {
     );
   };
 
+  const handleBlockSender = () => {
+    if (!message) return;
+    const sender = cleanSenderEmail;
+    Alert.alert(`Block ${sender}?`, "Their new mail goes straight to Spam, without a notification.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Block",
+        style: "destructive",
+        onPress: () => {
+          const unblock = () =>
+            void runAction({ label: "Unblock", success: `${sender} unblocked`, run: () => api.blockedSenders.remove(sender) });
+          void runAction({
+            label: "Block sender",
+            success: `${sender} is blocked`,
+            successAction: { label: "Undo", onPress: unblock },
+            accountId: message.accountId,
+            run: () => api.blockedSenders.add(sender),
+          });
+        },
+      },
+    ]);
+  };
+
+  const handlePrint = async () => {
+    if (!message) return;
+    const html = printableHtml(
+      {
+        subject: message.subject || "",
+        from: message.fromName ? `${message.fromName} <${message.fromAddress}>` : message.fromAddress,
+        to: parseAddressesList(message.toAddresses).join(", "),
+        cc: parseAddressesList(message.ccAddresses).join(", "),
+        date: formatDate(message.date),
+        bodyHtml: message.bodyHtml ?? null,
+        bodyText: message.bodyText ?? null,
+      },
+      { remoteImages: loadRemoteImages },
+    );
+    try {
+      await Print.printAsync({ html });
+    } catch (err) {
+      // iOS reports a closed print window as an error too.
+      if (/did not complete/i.test(errorMessage(err))) return;
+      toast.error("Printing failed", { description: errorMessage(err) });
+    }
+  };
+
   const openMore = () => {
     if (!message) return;
     setSheet({
@@ -427,6 +475,17 @@ export default function MessageDetailScreen() {
         { label: isSpam ? "Not spam" : "Report spam", onPress: handleToggleSpam },
         { label: showTranslated ? "Show original" : "Translate to English", onPress: handleTranslate },
         ...(message.unsubscribe ? [{ label: "Unsubscribe", onPress: handleUnsubscribe }] : []),
+        { label: "Block sender", onPress: handleBlockSender },
+        {
+          label: "New rule for this sender",
+          onPress: () => router.push({ pathname: "/filters" as any, params: { sender: cleanSenderEmail } }),
+        },
+        { label: "Print", onPress: () => void handlePrint() },
+        {
+          label: "Show message source",
+          onPress: () =>
+            router.push({ pathname: "/source" as any, params: { id: message.id, subject: message.subject ?? "" } }),
+        },
       ],
     });
   };
@@ -713,6 +772,8 @@ export default function MessageDetailScreen() {
       >
         <View style={styles.topNav}>
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Back"
             onPress={() => router.back()}
             style={styles.navButton}
           >
@@ -736,6 +797,8 @@ export default function MessageDetailScreen() {
       >
         <View style={styles.topNav}>
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Back"
             onPress={() => router.back()}
             style={styles.navButton}
           >
@@ -747,6 +810,7 @@ export default function MessageDetailScreen() {
             {error || "Message not found"}
           </Text>
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => loadMessage(id!)}
             style={[
               styles.retryBtn,
@@ -770,7 +834,9 @@ export default function MessageDetailScreen() {
       {/* Top Nav & Quick Actions */}
       <View style={[styles.topNav, { borderBottomColor: colors.border }]}>
         <TouchableOpacity
-          onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={() => router.back()}
           style={styles.navButton}
         >
           <ArrowLeft size={22} color={colors.textPrimary} />
@@ -1054,6 +1120,7 @@ export default function MessageDetailScreen() {
               </Text>
             </View>
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => setShowTranslated(false)}
               style={[
                 styles.viewOriginalBtn,
@@ -1073,6 +1140,7 @@ export default function MessageDetailScreen() {
         ) : translatedData ? (
           <View style={styles.translateActionContainer}>
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => setShowTranslated(true)}
               style={[
                 styles.translateButton,
@@ -1102,6 +1170,7 @@ export default function MessageDetailScreen() {
         ) : (
           <View style={styles.translateActionContainer}>
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={handleTranslate}
               disabled={isTranslating}
               style={[
@@ -1160,7 +1229,9 @@ export default function MessageDetailScreen() {
             >
               Translation error: {translationError}
             </Text>
-            <TouchableOpacity onPress={handleTranslate}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={handleTranslate}>
               <Text
                 style={[
                   styles.retryText,
@@ -1200,6 +1271,7 @@ export default function MessageDetailScreen() {
               </Text>
             </View>
             <TouchableOpacity
+              accessibilityRole="button"
               style={styles.notSpamBtn}
               onPress={handleToggleSpam}
               disabled={actionLoading}
@@ -1246,6 +1318,7 @@ export default function MessageDetailScreen() {
             {!loadRemoteImages && (
               <View style={styles.privacyBannerActions}>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={() => setLoadRemoteImages(true)}
                   style={[
                     styles.privacyBannerButton,
@@ -1262,6 +1335,7 @@ export default function MessageDetailScreen() {
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={handleAlwaysTrustSender}
                   disabled={trustingSender}
                   style={[
@@ -1375,7 +1449,11 @@ export default function MessageDetailScreen() {
               const isDownloading = downloadingAttachmentId === att.id;
               return (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   key={att.id}
+                  // iOS reads the row as one item, which hides its share button.
+                  accessibilityActions={[{ name: "share", label: "Share" }]}
+                  onAccessibilityAction={() => handleOpenAttachment(att, "share")}
                   disabled={isDownloading}
                   onPress={() => handleOpenAttachment(att)}
                   style={[
@@ -1448,10 +1526,11 @@ export default function MessageDetailScreen() {
           ]}
         >
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => router.push(`/compose?draftId=${message.id}`)}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: colors.primary, flex: 1.2 },
+              { backgroundColor: colors.primaryDark, flex: 1.2 },
             ]}
           >
             <FileText
@@ -1467,6 +1546,7 @@ export default function MessageDetailScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={async () => {
               Alert.alert(
                 "Discard Draft",
@@ -1516,10 +1596,11 @@ export default function MessageDetailScreen() {
           ]}
         >
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => router.push(`/compose?scheduledId=${message.id}`)}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: colors.primary, flex: 1.2 },
+              { backgroundColor: colors.primaryDark, flex: 1.2 },
             ]}
           >
             <Clock
@@ -1535,6 +1616,7 @@ export default function MessageDetailScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={handleSendNow}
             style={[
               styles.bottomActionBtn,
@@ -1554,6 +1636,7 @@ export default function MessageDetailScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={handleDeleteScheduled}
             style={[
               styles.bottomActionBtn,
@@ -1587,7 +1670,7 @@ export default function MessageDetailScreen() {
             onPress={handleReply}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: !preferences.defaultReplyAll ? colors.primary : colors.surfaceHighlight },
+              { backgroundColor: !preferences.defaultReplyAll ? colors.primaryDark : colors.surfaceHighlight },
             ]}
           >
             <Reply
@@ -1607,7 +1690,7 @@ export default function MessageDetailScreen() {
             onPress={handleReplyAll}
             style={[
               styles.bottomActionBtn,
-              { backgroundColor: preferences.defaultReplyAll ? colors.primary : colors.surfaceHighlight },
+              { backgroundColor: preferences.defaultReplyAll ? colors.primaryDark : colors.surfaceHighlight },
             ]}
           >
             <ReplyAll
@@ -1623,6 +1706,7 @@ export default function MessageDetailScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={handleForward}
             style={[
               styles.bottomActionBtn,
@@ -1806,7 +1890,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-start",
-    backgroundColor: "#10B981",
+    backgroundColor: "#047857",
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,

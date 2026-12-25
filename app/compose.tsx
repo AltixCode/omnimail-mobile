@@ -11,8 +11,8 @@ import {
   Modal,
   KeyboardAvoidingView,
   Platform,
-  Switch,
 } from "react-native";
+import { ThemedSwitch } from "../src/components/ThemedSwitch";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, router as appRouter } from "expo-router";
 import { WebView } from "react-native-webview";
@@ -1743,6 +1743,8 @@ export default function ComposeScreen() {
 
         <View style={styles.headerRightActions}>
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={attachments.length > 0 ? `Attach file, ${attachments.length} attached` : "Attach file"}
             onPress={handlePickAttachment}
             disabled={sending}
             style={[
@@ -1752,7 +1754,7 @@ export default function ComposeScreen() {
           >
             <Paperclip size={18} color={colors.textPrimary} />
             {attachments.length > 0 && (
-              <View style={[styles.badge, { backgroundColor: colors.primary }]}>
+              <View style={[styles.badge, { backgroundColor: colors.primaryDark }]}>
                 <Text style={styles.badgeText}>{attachments.length}</Text>
               </View>
             )}
@@ -1762,6 +1764,8 @@ export default function ComposeScreen() {
             <>
               {/* Send Now Icon Button */}
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Send now"
                 onPress={handleSendNow}
                 disabled={sending}
                 style={[
@@ -1774,12 +1778,13 @@ export default function ComposeScreen() {
 
               {/* Update Schedule Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={handleUpdateScheduledEmail}
                 disabled={sending}
                 style={[
                   styles.sendButton,
                   {
-                    backgroundColor: colors.primary,
+                    backgroundColor: colors.primaryDark,
                     opacity: sending ? 0.7 : 1,
                   },
                 ]}
@@ -1798,6 +1803,7 @@ export default function ComposeScreen() {
             <>
               {/* Save Draft Icon Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={() => handleSaveDraft(false)}
                 disabled={sending || draftStatus === "saving"}
                 style={[
@@ -1815,6 +1821,8 @@ export default function ComposeScreen() {
 
               {/* Schedule Send Modal Opener */}
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Schedule send"
                 onPress={() => setScheduleModalVisible(true)}
                 disabled={sending}
                 style={[
@@ -1827,12 +1835,13 @@ export default function ComposeScreen() {
 
               {/* Immediate Send Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={handleSend}
                 disabled={sending}
                 style={[
                   styles.sendButton,
                   {
-                    backgroundColor: colors.primary,
+                    backgroundColor: colors.primaryDark,
                     opacity: sending ? 0.7 : 1,
                   },
                 ]}
@@ -1865,7 +1874,7 @@ export default function ComposeScreen() {
           <Text
             style={[
               styles.draftStatusText,
-              { color: draftStatus === "error" ? "#EF4444" : colors.textSecondary },
+              { color: draftStatus === "error" ? colors.danger : colors.textSecondary },
             ]}
           >
             {draftStatus === "saving"
@@ -1877,8 +1886,10 @@ export default function ComposeScreen() {
               : "Failed to auto-save draft"}
           </Text>
           {draftId && (
-            <TouchableOpacity onPress={handleDiscardDraft}>
-              <Text style={styles.discardDraftText}>Discard</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={handleDiscardDraft}>
+              <Text style={[styles.discardDraftText, { color: colors.danger }]}>Discard</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -1926,6 +1937,8 @@ export default function ComposeScreen() {
             </Text>
           </View>
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Change schedule"
             onPress={() => setScheduleModalVisible(true)}
             style={[
               styles.bannerActionBtn,
@@ -1966,6 +1979,7 @@ export default function ComposeScreen() {
           >
             {/* From Account Selector */}
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.fieldRow, { borderBottomColor: colors.border }]}
               onPress={() => setAccountModalVisible(true)}
             >
@@ -2025,6 +2039,8 @@ export default function ComposeScreen() {
                       {chip}
                     </Text>
                     <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${chip}`}
                       onPress={() => setToChips((prev) => prev.filter((_, i) => i !== idx))}
                       hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                       style={styles.chipRemove}
@@ -2054,6 +2070,7 @@ export default function ComposeScreen() {
               </View>
               {!showCc && (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={() => setShowCc(true)}
                   style={[styles.ccToggle, { paddingTop: 6 }]}
                 >
@@ -2077,11 +2094,12 @@ export default function ComposeScreen() {
               >
                 {getSuggestions("to").map((contact) => (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={contact.address}
                     style={[styles.suggestionItem, { borderBottomColor: colors.border }]}
                     onPress={() => handleSelectSuggestion("to", contact)}
                   >
-                    <View style={[styles.suggestionAvatar, { backgroundColor: colors.primary }]}>
+                    <View style={[styles.suggestionAvatar, { backgroundColor: colors.primaryDark }]}>
                       <Text style={styles.suggestionAvatarText}>
                         {(contact.name || contact.address).slice(0, 2).toUpperCase()}
                       </Text>
@@ -2134,6 +2152,8 @@ export default function ComposeScreen() {
                           {chip}
                         </Text>
                         <TouchableOpacity
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${chip}`}
                           onPress={() => setCcChips((prev) => prev.filter((_, i) => i !== idx))}
                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                           style={styles.chipRemove}
@@ -2176,11 +2196,12 @@ export default function ComposeScreen() {
                   >
                     {getSuggestions("cc").map((contact) => (
                       <TouchableOpacity
+                        accessibilityRole="button"
                         key={contact.address}
                         style={[styles.suggestionItem, { borderBottomColor: colors.border }]}
                         onPress={() => handleSelectSuggestion("cc", contact)}
                       >
-                        <View style={[styles.suggestionAvatar, { backgroundColor: colors.primary }]}>
+                        <View style={[styles.suggestionAvatar, { backgroundColor: colors.primaryDark }]}>
                           <Text style={styles.suggestionAvatarText}>
                             {(contact.name || contact.address).slice(0, 2).toUpperCase()}
                           </Text>
@@ -2273,6 +2294,7 @@ export default function ComposeScreen() {
                     </Text>
                   </View>
                   <TouchableOpacity
+                    accessibilityRole="button"
                     onPress={handlePickAttachment}
                     style={styles.addMoreBtn}
                   >
@@ -2325,6 +2347,8 @@ export default function ComposeScreen() {
                         </Text>
                       </View>
                       <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${att.name}`}
                         onPress={() => handleRemoveAttachment(idx)}
                         style={styles.removeAttachmentBtn}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -2342,24 +2366,32 @@ export default function ComposeScreen() {
               style={[styles.rtToolbar, { borderBottomColor: colors.border }]}
             >
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Bold"
                 onPress={() => runEditorCommand("bold")}
                 style={styles.rtToolbarButton}
               >
                 <Bold size={17} color={colors.textPrimary} />
               </TouchableOpacity>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Italic"
                 onPress={() => runEditorCommand("italic")}
                 style={styles.rtToolbarButton}
               >
                 <Italic size={17} color={colors.textPrimary} />
               </TouchableOpacity>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Underline"
                 onPress={() => runEditorCommand("underline")}
                 style={styles.rtToolbarButton}
               >
                 <Underline size={17} color={colors.textPrimary} />
               </TouchableOpacity>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Bulleted list"
                 onPress={() => runEditorCommand("insertUnorderedList")}
                 style={styles.rtToolbarButton}
               >
@@ -2380,6 +2412,7 @@ export default function ComposeScreen() {
 
               {/* AI Draft Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={() => {
                   setAiModalVisible(true);
                   setAiError(null);
@@ -2406,6 +2439,7 @@ export default function ComposeScreen() {
 
               {/* AI Rephrase Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={handleAiRephrase}
                 disabled={isRephrasing}
                 style={[
@@ -2450,7 +2484,11 @@ export default function ComposeScreen() {
                     Updated with AI ✨
                   </Text>
                 </View>
-                <TouchableOpacity onPress={handleUndoAi} style={styles.undoBtn}>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={handleUndoAi}
+                  style={styles.undoBtn}
+                >
                   <RotateCcw size={12} color="#7E22CE" style={{ marginRight: 4 }} />
                   <Text style={styles.undoBtnText}>Undo</Text>
                 </TouchableOpacity>
@@ -2523,10 +2561,9 @@ export default function ComposeScreen() {
                 </Text>
                 <View style={styles.signatureToggle}>
                   <Text style={[styles.signatureLabel, { color: colors.textSecondary }]}>Signature</Text>
-                  <Switch
-                    accessibilityLabel="Add signature"
+                  <ThemedSwitch label="Add signature"
                     value={includeSignature}
-                    onValueChange={setIncludeSignature}
+                    onChange={setIncludeSignature}
                   />
                 </View>
               </View>
@@ -2536,21 +2573,22 @@ export default function ComposeScreen() {
             {isScheduledEdit && (
               <View style={styles.cancelSendContainer}>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={handleCancelScheduled}
                   style={[
                     styles.cancelSendBtn,
-                    { borderColor: isDark ? "#EF4444" : "#DC2626" },
+                    { borderColor: colors.danger },
                   ]}
                 >
                   <Trash2
                     size={16}
-                    color={isDark ? "#EF4444" : "#DC2626"}
+                    color={colors.danger}
                     style={{ marginRight: 6 }}
                   />
                   <Text
                     style={[
                       styles.cancelSendText,
-                      { color: isDark ? "#EF4444" : "#DC2626" },
+                      { color: colors.danger },
                     ]}
                   >
                     Cancel Scheduled Send
@@ -2572,6 +2610,9 @@ export default function ComposeScreen() {
         onRequestClose={() => setAccountModalVisible(false)}
       >
         <TouchableOpacity
+          // The backdrop must not swallow the list for screen readers.
+          accessible={false}
+          onAccessibilityEscape={() => setAccountModalVisible(false)}
           style={styles.modalBackdrop}
           activeOpacity={1}
           onPress={() => setAccountModalVisible(false)}
@@ -2588,6 +2629,7 @@ export default function ComposeScreen() {
             <ScrollView>
               {accounts.map((acc) => (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   key={acc.id}
                   style={[
                     styles.modalItem,
@@ -2663,6 +2705,8 @@ export default function ComposeScreen() {
                 </Text>
               </View>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
                 onPress={() => setScheduleModalVisible(false)}
                 style={{ padding: 4 }}
               >
@@ -2673,6 +2717,7 @@ export default function ComposeScreen() {
             <ScrollView showsVerticalScrollIndicator={false}>
               {/* Timezone Indicator & Selector */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={() => setScheduleTzModalVisible(true)}
                 style={[
                   styles.tzSelectorRow,
@@ -2729,6 +2774,7 @@ export default function ComposeScreen() {
               <View style={styles.presetsList}>
                 {schedulePresets.map((preset) => (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={preset.id}
                     onPress={() => handleConfirmSchedule(preset.date)}
                     style={[
@@ -2775,6 +2821,7 @@ export default function ComposeScreen() {
               {/* Quick Date Pills */}
               <View style={styles.quickPillsRow}>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={() => setQuickDateOffset(1)}
                   style={[
                     styles.quickPill,
@@ -2795,6 +2842,7 @@ export default function ComposeScreen() {
                 </TouchableOpacity>
 
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={() => setQuickDateOffset(2)}
                   style={[
                     styles.quickPill,
@@ -2815,6 +2863,7 @@ export default function ComposeScreen() {
                 </TouchableOpacity>
 
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={setQuickNextMonday}
                   style={[
                     styles.quickPill,
@@ -2864,6 +2913,7 @@ export default function ComposeScreen() {
               <View style={styles.quickPillsRow}>
                 {["08:00", "09:00", "13:00", "17:00", "20:00"].map((t) => (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={t}
                     onPress={() => setSelectedScheduleTime(t)}
                     style={[
@@ -2926,11 +2976,12 @@ export default function ComposeScreen() {
 
               {/* Submit Button */}
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={() => handleConfirmSchedule()}
                 disabled={sending}
                 style={[
                   styles.confirmScheduleButton,
-                  { backgroundColor: colors.primary, opacity: sending ? 0.7 : 1 },
+                  { backgroundColor: colors.primaryDark, opacity: sending ? 0.7 : 1 },
                 ]}
               >
                 {sending ? (
@@ -2974,6 +3025,8 @@ export default function ComposeScreen() {
                 Select Timezone
               </Text>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
                 onPress={() => setScheduleTzModalVisible(false)}
                 style={{ padding: 4 }}
               >
@@ -3005,7 +3058,9 @@ export default function ComposeScreen() {
                 autoCorrect={false}
               />
               {tzSearchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => setTzSearchQuery("")}>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search" onPress={() => setTzSearchQuery("")}>
                   <X size={16} color={colors.textMuted} />
                 </TouchableOpacity>
               )}
@@ -3016,6 +3071,7 @@ export default function ComposeScreen() {
                 const isSelected = scheduleTimezone === tz;
                 return (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={tz}
                     onPress={() => {
                       setScheduleTimezone(tz);
@@ -3100,6 +3156,8 @@ export default function ComposeScreen() {
                 </View>
               </View>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
                 onPress={() => {
                   setAiModalVisible(false);
                   setAiDraftResult(null);
@@ -3117,6 +3175,7 @@ export default function ComposeScreen() {
               {(["professional", "casual", "concise", "formal"] as const).map(
                 (t) => (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={t}
                     onPress={() => setAiTone(t)}
                     style={[
@@ -3192,6 +3251,7 @@ export default function ComposeScreen() {
             {/* Action Buttons */}
             <View style={styles.aiActionRow}>
               <TouchableOpacity
+                accessibilityRole="button"
                 onPress={handleAiDraft}
                 disabled={isAiLoading}
                 style={[
@@ -3253,6 +3313,7 @@ export default function ComposeScreen() {
                 </ScrollView>
                 <View style={styles.aiInsertRow}>
                   <TouchableOpacity
+                    accessibilityRole="button"
                     onPress={() => setAiDraftResult(null)}
                     style={styles.aiDiscardBtn}
                   >
@@ -3266,6 +3327,7 @@ export default function ComposeScreen() {
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
+                    accessibilityRole="button"
                     onPress={handleInsertAiDraft}
                     style={styles.aiInsertBtn}
                   >
@@ -3953,6 +4015,5 @@ const styles = StyleSheet.create({
   discardDraftText: {
     fontSize: Typography.sizes.xs,
     fontWeight: "600",
-    color: "#EF4444",
   },
 });

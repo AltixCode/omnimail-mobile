@@ -9,11 +9,12 @@ import {
   ActivityIndicator,
   ScrollView,
   Modal,
-  Switch,
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Linking,
 } from "react-native";
+import { ThemedSwitch } from "../../src/components/ThemedSwitch";
 import { useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -21,12 +22,8 @@ import {
   parseISO,
   isToday,
   isTomorrow,
-  isPast,
-  isSameDay,
   startOfDay,
-  isBefore,
   addHours,
-  addMinutes,
   roundToNearestMinutes,
 } from "date-fns";
 import {
@@ -35,8 +32,6 @@ import {
   MapPin,
   RotateCw,
   Plus,
-  Check,
-  Minus,
   X,
   Upload,
   Repeat,
@@ -51,16 +46,19 @@ import { api } from "../../src/services/api";
 import { syncInBackground } from "../../src/services/inbox";
 import { runAction } from "../../src/services/feedback";
 import { Calendar, CalendarEvent } from "../../src/types";
+import { ActionSheet, type Sheet } from "../../src/components/ActionSheet";
+import { DateTimeField } from "../../src/components/DateTimeField";
+import { allDayRange, eventEnd, eventStart, eventTimesPayload, groupAgenda, meetingLink } from "../../src/services/eventDates";
 import { EmptyState } from "../../src/components/EmptyState";
 import { Input } from "../../src/components/Input";
 import { Button } from "../../src/components/Button";
 import { Spacing, Typography } from "../../src/constants/theme";
 
-interface DayGroup {
-  date: Date;
-  dateKey: string;
-  displayTitle: string;
-  events: CalendarEvent[];
+/** "Today · December 24", "Tomorrow · December 25", "Saturday, December 26". */
+function dayTitle(day: Date): string {
+  if (isToday(day)) return `Today · ${format(day, "MMMM d")}`;
+  if (isTomorrow(day)) return `Tomorrow · ${format(day, "MMMM d")}`;
+  return format(day, day.getFullYear() === new Date().getFullYear() ? "EEEE, MMMM d" : "EEEE, MMMM d, yyyy");
 }
 
 export default function CalendarScreen() {
@@ -178,7 +176,12 @@ export default function CalendarScreen() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [importingIcs, setImportingIcs] = useState(false);
 
+  /** The event the form is changing; null while it makes a new one. */
+  const [editing, setEditing] = useState<CalendarEvent | null>(null);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+
   const openCreateModal = () => {
+    setEditing(null);
     const start = defaultStart();
     setNewSummary("");
     setNewLocation("");
@@ -195,21 +198,65 @@ export default function CalendarScreen() {
     setCreateModalVisible(true);
   };
 
-  const adjustStart = (minutes: number) => {
-    setNewStartDate((prev) => {
-      const next = addMinutes(prev, minutes);
-      // Keep the end date from ever landing before the (possibly moved) start.
-      setNewEndDate((prevEnd) =>
-        isBefore(prevEnd, next) ? addHours(next, 1) : prevEnd,
-      );
-      return next;
-    });
+  /** Moving the start keeps the length of the event. */
+  const changeStart = (start: Date) => {
+    const length = Math.max(newEndDate.getTime() - newStartDate.getTime(), 0);
+    setNewStartDate(start);
+    setNewEndDate(new Date(start.getTime() + length));
   };
 
-  const adjustEnd = (minutes: number) => {
-    setNewEndDate((prev) => {
-      const next = addMinutes(prev, minutes);
-      return isBefore(next, newStartDate) ? newStartDate : next;
+  const openEdit = async (evt: CalendarEvent) => {
+    // One date of a series stands for all of it, so the form starts from the series itself.
+    const event = evt.rrule
+      ? (await runAction({ label: "Open event", success: null, run: () => api.calendar.getEvent(evt.id) }))?.event
+      : evt;
+    if (!event) return;
+    setEditing(event);
+    setNewSummary(event.summary);
+    setNewLocation(event.location ?? "");
+    setNewDescription(event.description ?? "");
+    setNewIsAllDay(event.isAllDay);
+    setNewStartDate(eventStart(event));
+    setNewEndDate(event.isAllDay ? startOfDay(eventEnd(event)) : new Date(event.endDate));
+    setCreateError(null);
+    setCreateModalVisible(true);
+  };
+
+  const deleteEvent = (evt: CalendarEvent, onlyThisDate: boolean) =>
+    runAction({
+      label: "Delete event",
+      success: "Event deleted",
+      accountId: calendars.find((c) => c.id === evt.calendarId)?.accountId,
+      run: () => api.calendar.deleteEvent(evt.id, onlyThisDate),
+      onRetrySuccess: () => fetchRef.current(true),
+    }).then(() => fetchRef.current(true));
+
+  const confirmDeleteEvent = (evt: CalendarEvent) =>
+    Alert.alert(
+      `Delete ${evt.summary}?`,
+      evt.rrule ? "This event repeats." : "It is deleted from your calendar account too.",
+      evt.rrule
+        ? [
+            { text: "Cancel", style: "cancel" },
+            { text: "This date", onPress: () => void deleteEvent(evt, true) },
+            { text: "All dates", style: "destructive", onPress: () => void deleteEvent(evt, false) },
+          ]
+        : [
+            { text: "Cancel", style: "cancel" },
+            { text: "Delete", style: "destructive", onPress: () => void deleteEvent(evt, false) },
+          ],
+    );
+
+  const openEvent = (evt: CalendarEvent) => {
+    const call = meetingLink(evt);
+    setSheet({
+      title: evt.summary,
+      subtitle: `${dayTitle(eventStart(evt))}, ${formatEventTime(evt)}`,
+      items: [
+        ...(call ? [{ label: "Join video call", onPress: () => void Linking.openURL(call) }] : []),
+        { label: evt.rrule ? "Edit all dates" : "Edit", onPress: () => void openEdit(evt) },
+        { label: "Delete…", destructive: true, onPress: () => confirmDeleteEvent(evt) },
+      ],
     });
   };
 
@@ -218,8 +265,12 @@ export default function CalendarScreen() {
       setCreateError("Please enter an event title.");
       return;
     }
+    if (newIsAllDay ? startOfDay(newEndDate) < startOfDay(newStartDate) : newEndDate < newStartDate) {
+      setCreateError("The event ends before it starts.");
+      return;
+    }
     const calendarId = newCalendarId || calendars[0]?.id;
-    if (!calendarId) {
+    if (!editing && !calendarId) {
       setCreateError("No calendar is available to add this event to yet.");
       return;
     }
@@ -227,6 +278,19 @@ export default function CalendarScreen() {
     try {
       setCreatingEvent(true);
       setCreateError(null);
+
+      const times = eventTimesPayload(newStartDate, newEndDate, newIsAllDay);
+      if (editing) {
+        await api.calendar.updateEvent(editing.id, {
+          summary: newSummary.trim(),
+          description: newDescription.trim(),
+          location: newLocation.trim(),
+          ...times,
+        });
+        setCreateModalVisible(false);
+        await fetchCalendarData(true);
+        return;
+      }
 
       const guestList = newGuests
         .split(/[,;\s]+/)
@@ -238,9 +302,7 @@ export default function CalendarScreen() {
         summary: newSummary.trim(),
         description: newDescription.trim() || undefined,
         location: newLocation.trim() || undefined,
-        startDate: newStartDate.toISOString(),
-        endDate: newEndDate.toISOString(),
-        isAllDay: newIsAllDay,
+        ...times,
         guests: guestList.length > 0 ? guestList : undefined,
         meetingLink: newMeetingLink.trim() || undefined,
         sendInvites: newSendInvites,
@@ -249,7 +311,7 @@ export default function CalendarScreen() {
       setCreateModalVisible(false);
       await fetchCalendarData(true);
     } catch (err: any) {
-      setCreateError(err.message || "Failed to create the event");
+      setCreateError(err.message || "The event could not be saved");
     } finally {
       setCreatingEvent(false);
     }
@@ -303,67 +365,13 @@ export default function CalendarScreen() {
     }
   };
 
-  // Group events by day for Agenda view. Only today-onward: an agenda that
-  // opens on a birthday from last April instead of today isn't useful, and
-  // isn't what "Today" in the day header should imply.
-  const groupedEvents: DayGroup[] = React.useMemo(() => {
-    const map = new Map<string, DayGroup>();
-    const todayStart = startOfDay(new Date());
+  // Only today onward: an agenda that opens on a birthday from last April isn't useful.
+  const groupedEvents = React.useMemo(() => groupAgenda(events), [events]);
 
-    const upcomingEvents = events.filter((evt) => {
-      try {
-        const relevantEnd = parseISO(evt.endDate || evt.startDate);
-        return !isBefore(relevantEnd, todayStart);
-      } catch {
-        return true;
-      }
-    });
-
-    const sortedEvents = upcomingEvents.sort(
-      (a, b) =>
-        new Date(a.startDate).getTime() - new Date(b.startDate).getTime(),
-    );
-
-    for (const evt of sortedEvents) {
-      try {
-        const startDate = parseISO(evt.startDate);
-        const dateKey = format(startDate, "yyyy-MM-dd");
-
-        let group = map.get(dateKey);
-        if (!group) {
-          let displayTitle = format(startDate, "EEEE, MMMM d");
-          if (isToday(startDate))
-            displayTitle = `Today · ${format(startDate, "MMMM d")}`;
-          else if (isTomorrow(startDate))
-            displayTitle = `Tomorrow · ${format(startDate, "MMMM d")}`;
-
-          group = {
-            date: startDate,
-            dateKey,
-            displayTitle,
-            events: [],
-          };
-          map.set(dateKey, group);
-        }
-        group.events.push(evt);
-      } catch (e) {
-        // Skip invalid date
-      }
-    }
-
-    return Array.from(map.values());
-  }, [events]);
-
-  const formatEventTime = (event: CalendarEvent) => {
-    if (event.isAllDay) return "All day";
-    try {
-      const start = parseISO(event.startDate);
-      const end = parseISO(event.endDate);
-      return `${format(start, "h:mm a")} - ${format(end, "h:mm a")}`;
-    } catch {
-      return "Scheduled";
-    }
-  };
+  const formatEventTime = (event: CalendarEvent) =>
+    event.isAllDay
+      ? allDayRange(event)
+      : `${format(eventStart(event), "h:mm a")} - ${format(parseISO(event.endDate), "h:mm a")}`;
 
   const getOriginalTimezoneBadge = (event: CalendarEvent): string | null => {
     if (event.isAllDay || !event.timezone || event.timezone === "UTC") return null;
@@ -397,6 +405,7 @@ export default function CalendarScreen() {
           Calendar & Agenda
         </Text>
         <TouchableOpacity
+          accessibilityRole="button"
           onPress={handleImportIcs}
           disabled={importingIcs}
           style={[
@@ -438,6 +447,7 @@ export default function CalendarScreen() {
             contentContainerStyle={styles.calendarFilterScroll}
           >
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => setSelectedCalendarId(null)}
               style={[
                 styles.calendarPill,
@@ -472,6 +482,7 @@ export default function CalendarScreen() {
               const isSelected = selectedCalendarId === cal.id;
               return (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   key={cal.id}
                   onPress={() => setSelectedCalendarId(cal.id)}
                   style={[
@@ -528,6 +539,7 @@ export default function CalendarScreen() {
             {error}
           </Text>
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => fetchCalendarData()}
             style={styles.retryBtn}
           >
@@ -554,6 +566,8 @@ export default function CalendarScreen() {
       ) : (
         <FlatList
           data={groupedEvents}
+          // Keeps the last event clear of the button.
+          contentContainerStyle={{ paddingBottom: 96 }}
           keyExtractor={(item) => item.dateKey}
           refreshControl={
             <RefreshControl
@@ -584,7 +598,7 @@ export default function CalendarScreen() {
                 <Text
                   style={[styles.dayHeaderText, { color: colors.textPrimary }]}
                 >
-                  {item.displayTitle}
+                  {dayTitle(item.date)}
                 </Text>
               </View>
 
@@ -592,8 +606,11 @@ export default function CalendarScreen() {
               {item.events.map((evt) => {
                 const calColor = evt.calendar?.color || colors.primary;
                 return (
-                  <View
+                  <TouchableOpacity
                     key={evt.id}
+                    accessibilityRole="button"
+                    accessibilityHint="Opens the choices for this event"
+                    onPress={() => openEvent(evt)}
                     style={[
                       styles.eventCard,
                       {
@@ -621,14 +638,15 @@ export default function CalendarScreen() {
                         <View
                           style={[
                             styles.eventTzBadge,
-                            { backgroundColor: "#EEF2FF", borderColor: "#C7D2FE" },
+                            { backgroundColor: colors.primaryLight, borderColor: colors.border },
                           ]}
                         >
-                          <Text style={styles.eventTzBadgeText}>
+                          <Text style={[styles.eventTzBadgeText, { color: colors.primary }]}>
                             {getOriginalTimezoneBadge(evt)}
                           </Text>
                         </View>
                       )}
+                      {evt.rrule ? <Repeat size={12} color={colors.textMuted} style={{ marginLeft: 6 }} accessibilityLabel="Repeats" /> : null}
                       {evt.calendar?.name && (
                         <View
                           style={[
@@ -686,7 +704,7 @@ export default function CalendarScreen() {
                         {evt.description}
                       </Text>
                     ) : null}
-                  </View>
+                  </TouchableOpacity>
                 );
               })}
             </View>
@@ -696,12 +714,16 @@ export default function CalendarScreen() {
 
       {/* Floating "New Event" Button */}
       <TouchableOpacity
-        style={[styles.fab, { backgroundColor: colors.primary }]}
+        style={[styles.fab, { backgroundColor: colors.primaryDark }]}
         activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="New event"
         onPress={openCreateModal}
       >
         <Plus size={24} color="#FFFFFF" />
       </TouchableOpacity>
+
+      <ActionSheet sheet={sheet} onClose={() => setSheet(null)} />
 
       {/* New Event Modal */}
       <Modal
@@ -724,9 +746,14 @@ export default function CalendarScreen() {
               <Text
                 style={[styles.createModalTitle, { color: colors.textPrimary }]}
               >
-                New Event
+                {editing ? (editing.rrule ? "Edit All Dates" : "Edit Event") : "New Event"}
               </Text>
-              <TouchableOpacity onPress={() => setCreateModalVisible(false)}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                hitSlop={11}
+                onPress={() => setCreateModalVisible(false)}
+              >
                 <X size={22} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -757,7 +784,7 @@ export default function CalendarScreen() {
                 onChangeText={setNewSummary}
               />
 
-              {calendars.length > 1 && (
+              {!editing && calendars.length > 1 && (
                 <View style={{ marginBottom: Spacing.md }}>
                   <Text
                     style={[
@@ -772,6 +799,7 @@ export default function CalendarScreen() {
                       const isSelected = newCalendarId === cal.id;
                       return (
                         <TouchableOpacity
+                          accessibilityRole="button"
                           key={cal.id}
                           onPress={() => setNewCalendarId(cal.id)}
                           style={[
@@ -820,97 +848,23 @@ export default function CalendarScreen() {
                 >
                   All Day
                 </Text>
-                <Switch
+                <ThemedSwitch label="All day"
                   value={newIsAllDay}
-                  onValueChange={setNewIsAllDay}
-                  trackColor={{ false: colors.textMuted, true: colors.primary }}
-                  thumbColor="#FFFFFF"
-                  ios_backgroundColor={colors.surface}
+                  onChange={setNewIsAllDay}
                 />
               </View>
 
-              {!newIsAllDay && (
+              <DateTimeField label="Starts" value={newStartDate} onChange={changeStart} dateOnly={newIsAllDay} />
+              <DateTimeField
+                label="Ends"
+                value={newEndDate}
+                onChange={setNewEndDate}
+                minimumDate={startOfDay(newStartDate)}
+                dateOnly={newIsAllDay}
+              />
+
+              {!editing && (
                 <>
-                  <View style={styles.dateAdjustRow}>
-                    <Text
-                      style={[
-                        styles.createFieldLabel,
-                        { color: colors.textSecondary },
-                      ]}
-                    >
-                      Starts
-                    </Text>
-                    <View style={styles.dateAdjustControls}>
-                      <TouchableOpacity
-                        style={[
-                          styles.dateStepBtn,
-                          { backgroundColor: colors.surfaceHighlight },
-                        ]}
-                        onPress={() => adjustStart(-15)}
-                      >
-                        <Minus size={14} color={colors.textPrimary} />
-                      </TouchableOpacity>
-                      <Text
-                        style={[
-                          styles.dateAdjustText,
-                          { color: colors.textPrimary },
-                        ]}
-                      >
-                        {format(newStartDate, "EEE MMM d, h:mm a")}
-                      </Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.dateStepBtn,
-                          { backgroundColor: colors.surfaceHighlight },
-                        ]}
-                        onPress={() => adjustStart(15)}
-                      >
-                        <Plus size={14} color={colors.textPrimary} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  <View style={styles.dateAdjustRow}>
-                    <Text
-                      style={[
-                        styles.createFieldLabel,
-                        { color: colors.textSecondary },
-                      ]}
-                    >
-                      Ends
-                    </Text>
-                    <View style={styles.dateAdjustControls}>
-                      <TouchableOpacity
-                        style={[
-                          styles.dateStepBtn,
-                          { backgroundColor: colors.surfaceHighlight },
-                        ]}
-                        onPress={() => adjustEnd(-15)}
-                      >
-                        <Minus size={14} color={colors.textPrimary} />
-                      </TouchableOpacity>
-                      <Text
-                        style={[
-                          styles.dateAdjustText,
-                          { color: colors.textPrimary },
-                        ]}
-                      >
-                        {format(newEndDate, "EEE MMM d, h:mm a")}
-                      </Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.dateStepBtn,
-                          { backgroundColor: colors.surfaceHighlight },
-                        ]}
-                        onPress={() => adjustEnd(15)}
-                      >
-                        <Plus size={14} color={colors.textPrimary} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </>
-              )}
-
               <View style={{ marginBottom: Spacing.md }}>
                 <Text
                   style={[
@@ -934,6 +888,7 @@ export default function CalendarScreen() {
                     const isSelected = newRrule === item.value;
                     return (
                       <TouchableOpacity
+                        accessibilityRole="button"
                         key={item.label}
                         onPress={() => setNewRrule(item.value)}
                         style={[
@@ -985,15 +940,9 @@ export default function CalendarScreen() {
                   >
                     Send email invitations with calendar RSVP
                   </Text>
-                  <Switch
+                  <ThemedSwitch label="Send email invitations"
                     value={newSendInvites}
-                    onValueChange={setNewSendInvites}
-                    trackColor={{
-                      false: colors.textMuted,
-                      true: colors.primary,
-                    }}
-                    thumbColor="#FFFFFF"
-                    ios_backgroundColor={colors.surface}
+                    onChange={setNewSendInvites}
                   />
                 </View>
               )}
@@ -1017,9 +966,10 @@ export default function CalendarScreen() {
                   </Text>
                   {!newMeetingLink && (
                     <TouchableOpacity
-                      onPress={() =>
-                        setNewMeetingLink("https://meet.google.com/new")
-                      }
+                      accessibilityRole="link"
+                      accessibilityHint="Google makes a new meeting. Copy its link into the field."
+                      hitSlop={14}
+                      onPress={() => void Linking.openURL("https://meet.google.com/new")}
                     >
                       <Text
                         style={{
@@ -1028,18 +978,21 @@ export default function CalendarScreen() {
                           fontWeight: Typography.weights.semibold,
                         }}
                       >
-                        + Google Meet
+                        Create in Google Meet
                       </Text>
                     </TouchableOpacity>
                   )}
                 </View>
                 <Input
-                  placeholder="https://meet.google.com/..., Zoom, or Teams"
+                  placeholder="Paste a Meet, Zoom or Teams link"
                   value={newMeetingLink}
                   onChangeText={setNewMeetingLink}
                   autoCapitalize="none"
                 />
               </View>
+
+                </>
+              )}
 
               <Input
                 label="Location (Optional)"
@@ -1058,7 +1011,7 @@ export default function CalendarScreen() {
               />
 
               <Button
-                title="Create Event"
+                title={editing ? "Save" : "Create Event"}
                 onPress={handleCreateEvent}
                 loading={creatingEvent}
                 style={{ marginTop: Spacing.sm, marginBottom: Spacing.xl }}
@@ -1260,27 +1213,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: Spacing.md,
   },
-  dateAdjustRow: {
-    marginBottom: Spacing.md,
-  },
-  dateAdjustControls: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  dateStepBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dateAdjustText: {
-    fontSize: Typography.sizes.sm,
-    fontWeight: Typography.weights.medium,
-    flex: 1,
-    textAlign: "center",
-  },
   eventTzBadge: {
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -1291,6 +1223,5 @@ const styles = StyleSheet.create({
   eventTzBadgeText: {
     fontSize: 10,
     fontWeight: "600",
-    color: "#4338CA",
   },
 });

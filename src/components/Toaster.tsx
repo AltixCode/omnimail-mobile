@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useSyncExternalStore } from "react";
 import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View, AccessibilityInfo } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CheckCircle2, XCircle, Info, AlertTriangle, X } from "lucide-react-native";
+import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { toastStore, type Toast } from "../services/feedback";
 
@@ -16,9 +17,10 @@ const ABOVE_COMPOSE_BUTTON = 148;
 export function Toaster() {
   const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.get, toastStore.get);
   const insets = useSafeAreaInsets();
+  const { isAuthenticated } = useAuth();
   if (toasts.length === 0) return null;
   return (
-    <View pointerEvents="box-none" style={[styles.host, { bottom: insets.bottom + ABOVE_COMPOSE_BUTTON }]}>
+    <View pointerEvents="box-none" style={[styles.host, { bottom: insets.bottom + (isAuthenticated ? ABOVE_COMPOSE_BUTTON : 16) }]}>
       {toasts.map((t) => (
         <ToastRow key={t.id} toast={t} />
       ))}
@@ -92,7 +94,7 @@ function ToastRow({ toast }: { toast: Toast }) {
           accessibilityRole="button"
           accessibilityLabel={`${toast.action.label}: ${toast.title}`}
           onPress={toast.action.onPress}
-          style={({ pressed }) => [styles.action, { backgroundColor: tone, opacity: pressed ? 0.8 : 1 }]}
+          style={({ pressed }) => [styles.action, { backgroundColor: colors.primaryDark, opacity: pressed ? 0.8 : 1 }]}
         >
           <Text style={styles.actionText}>{toast.action.label}</Text>
         </Pressable>

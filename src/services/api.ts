@@ -21,6 +21,7 @@ import {
 } from "../types";
 import { isRetryableStatus } from "./feedback";
 import type { Preferences } from "./preferences";
+import type { Rule, RuleInput } from "./rules";
 
 export class ApiError extends Error {
   status: number;
@@ -65,6 +66,14 @@ export type OutgoingAttachment =
   | { filename: string; content: string; contentType: string; size?: number }
   /** Copied by the server from a message you already have (forwarding). */
   | { sourceAttachmentId: string; filename: string; contentType: string; size?: number };
+
+export interface VacationReply {
+  enabled: boolean;
+  subject: string;
+  message: string;
+  start: string | null;
+  end: string | null;
+}
 
 export interface ActivityItem {
   id: string;
@@ -304,6 +313,9 @@ export const api = {
         },
       );
     },
+
+    /** The mail exactly as it arrived, headers included. */
+    source: (id: string) => request<string>(`/api/messages/${encodeURIComponent(id)}/source`, { timeoutMs: 60000 }),
 
     async delete(id: string): Promise<{ success: boolean }> {
       return await request<{ success: boolean }>(`/api/messages/${id}`, {
@@ -609,6 +621,36 @@ export const api = {
     }> {
       return await request<any>("/api/folders");
     },
+    create: (accountId: string, name: string) =>
+      request<{ folder: { id: string } }>("/api/folders", { method: "POST", body: JSON.stringify({ accountId, name }) }),
+    rename: (id: string, name: string) =>
+      request<unknown>(`/api/folders/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+    remove: (id: string) => request<unknown>(`/api/folders/${id}`, { method: "DELETE" }),
+  },
+
+  rules: {
+    list: () => request<{ rules: Rule[] }>("/api/rules"),
+    create: (rule: RuleInput) => request<unknown>("/api/rules", { method: "POST", body: JSON.stringify(rule) }),
+    update: (id: string, patch: Partial<RuleInput & { enabled: boolean }>) =>
+      request<unknown>(`/api/rules/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    remove: (id: string) => request<unknown>(`/api/rules/${id}`, { method: "DELETE" }),
+    /** Applies the rule to the mail that is in the inbox now. */
+    run: (id: string) => request<{ matched: number }>(`/api/rules/${id}/run`, { method: "POST", timeoutMs: 60000 }),
+  },
+
+  blockedSenders: {
+    list: () => request<{ senders: { email: string }[] }>("/api/blocked-senders"),
+    /** An address, or "@example.com" for everyone there. */
+    add: (email: string) =>
+      request<unknown>("/api/blocked-senders", { method: "POST", body: JSON.stringify({ email }) }),
+    remove: (email: string) =>
+      request<unknown>("/api/blocked-senders", { method: "DELETE", body: JSON.stringify({ email }) }),
+  },
+
+  vacation: {
+    get: (accountId: string) => request<VacationReply>(`/api/accounts/${accountId}/vacation`),
+    save: (accountId: string, reply: VacationReply) =>
+      request<VacationReply>(`/api/accounts/${accountId}/vacation`, { method: "PUT", body: JSON.stringify(reply) }),
   },
 
   sync: {
@@ -676,6 +718,27 @@ export const api = {
         },
       );
     },
+
+    /** For a repeating event this changes every date of it. */
+    updateEvent: (
+      id: string,
+      patch: {
+        summary?: string;
+        description?: string;
+        location?: string;
+        startDate?: string;
+        endDate?: string;
+        isAllDay?: boolean;
+      },
+    ) => request<unknown>(`/api/calendar/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+
+    deleteEvent: (id: string, onlyThisDate = false) =>
+      request<unknown>(`/api/calendar/${encodeURIComponent(id)}${onlyThisDate ? "?scope=occurrence" : ""}`, {
+        method: "DELETE",
+      }),
+
+    /** The event itself; for one date of a series, the series with its first date. */
+    getEvent: (id: string) => request<{ event: CalendarEvent }>(`/api/calendar/${encodeURIComponent(id)}`),
 
     async importIcs(data: {
       calendarId?: string;

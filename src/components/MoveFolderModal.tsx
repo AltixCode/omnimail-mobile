@@ -20,6 +20,7 @@ import {
 } from "lucide-react-native";
 import { useTheme } from "../context/ThemeContext";
 import { api } from "../services/api";
+import { folderTitle, ownFolders } from "../services/folders";
 import { Folder } from "../types";
 import { Spacing, Typography } from "../constants/theme";
 
@@ -112,6 +113,9 @@ export function MoveFolderModal({
               {title}
             </Text>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              hitSlop={10}
               onPress={onClose}
               disabled={moving}
               style={styles.closeBtn}
@@ -139,6 +143,7 @@ export function MoveFolderModal({
               </Text>
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.folderRow,
                   { borderBottomColor: colors.border },
@@ -156,6 +161,7 @@ export function MoveFolderModal({
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.folderRow,
                   { borderBottomColor: colors.border },
@@ -173,6 +179,7 @@ export function MoveFolderModal({
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.folderRow,
                   { borderBottomColor: colors.border },
@@ -190,6 +197,7 @@ export function MoveFolderModal({
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.folderRow,
                   { borderBottomColor: colors.border },
@@ -213,17 +221,7 @@ export function MoveFolderModal({
                 </View>
               ) : (
                 accounts.map((acc) => {
-                  const customFolders = (acc.folders || []).filter(
-                    (f) =>
-                      f.specialUse !== "\\Inbox" &&
-                      f.specialUse !== "\\Sent" &&
-                      f.specialUse !== "\\Trash" &&
-                      f.specialUse !== "\\Junk" &&
-                      f.specialUse !== "\\Drafts" &&
-                      f.specialUse !== "\\Archive" &&
-                      f.name !== "[Gmail]" &&
-                      f.path !== "[Gmail]",
-                  );
+                  const customFolders = ownFolders(acc.folders || []);
 
                   if (customFolders.length === 0) return null;
 
@@ -238,11 +236,9 @@ export function MoveFolderModal({
                         {acc.label || acc.emailAddress}
                       </Text>
                       {customFolders.map((f) => {
-                        const cleanName = f.name
-                          .replace(/^\[Gmail\]\/?/i, "")
-                          .trim();
                         return (
                           <TouchableOpacity
+                            accessibilityRole="button"
                             key={f.id}
                             style={[
                               styles.folderRow,
@@ -259,7 +255,7 @@ export function MoveFolderModal({
                                 ]}
                                 numberOfLines={1}
                               >
-                                {cleanName}
+                                {folderTitle(f)}
                               </Text>
                             </View>
                           </TouchableOpacity>

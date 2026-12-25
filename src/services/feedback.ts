@@ -166,6 +166,8 @@ export interface RunActionOptions<T> {
   run: () => Promise<T>;
   success?: string | ((result: T) => string | null) | null;
   successDescription?: (result: T) => string | undefined;
+  /** A button on the success toast, e.g. Undo. The toast stays longer then. */
+  successAction?: ToastAction | null;
   /** Spinner toast while running (for slow actions like Send). */
   loading?: string;
   retryDelaysMs?: number[];
@@ -178,6 +180,7 @@ export interface RunActionOptions<T> {
   onRetrySuccess?: (result: T) => void;
 }
 
+const ACTION_TOAST_MS = 7000;
 const DEFAULT_DELAYS = [1500, 4000, 9000];
 
 export async function runAction<T>(opts: RunActionOptions<T>): Promise<T | undefined> {
@@ -198,7 +201,21 @@ export async function runAction<T>(opts: RunActionOptions<T>): Promise<T | undef
     const msg =
       typeof opts.success === "function" ? opts.success(result) : opts.success === undefined ? `${opts.label}: done` : opts.success;
     if (msg) {
-      toast.success(msg, { id: toastId, description: opts.successDescription?.(result) });
+      const action = opts.successAction;
+      toast.success(msg, {
+        id: toastId,
+        description: opts.successDescription?.(result),
+        ...(action && {
+          duration: ACTION_TOAST_MS,
+          action: {
+            label: action.label,
+            onPress: () => {
+              toast.dismiss(toastId);
+              action.onPress();
+            },
+          },
+        }),
+      });
     } else {
       toast.dismiss(toastId);
     }

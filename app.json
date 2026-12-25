@@ -47,6 +47,7 @@
       ],
       "expo-secure-store",
       "expo-asset",
+      "@react-native-community/datetimepicker",
       [
         "expo-notifications",
         {

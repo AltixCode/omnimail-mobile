@@ -1,7 +1,7 @@
 # OmniMail Mobile Handoff Document
 
 > **Status**: Verified & Functional  
-> **Last Verified**: 2026-09-29  
+> **Last Verified**: 2026-12-24 (see the last section)  
 > **Location**: `/Users/ata/Dev/mobile_expo_apps/omnimail`
 
 ---
@@ -983,3 +983,21 @@ Android builds from CI go to the Play `internal` track
   Atas-Work-Macbook-Pro (validated by App Store Connect, not uploaded).
 - A new capability on the app needs it enabled on the App ID; the job then
   replaces its own profile, or fails naming the missing entitlement.
+
+## QA round (2026-12-24) — merged to main 2026-12-25
+
+**Needs the webmail server from 2026-12-25 or later.** Rules, blocked senders, folders, vacation reply, message source, event editing and one-date delete call endpoints that older servers do not have.
+
+Added: Undo after archive, delete, move, spam and snooze; rules and blocked senders (`app/filters.tsx`); folder create, rename, delete and browsing (`app/folders.tsx`); vacation reply (`app/vacation.tsx`); original message with .eml share (`app/source.tsx`); print; block sender and "new rule" from a message; native date and time pickers; event editing; delete one date or all; "Join video call" on events. New native modules: `@react-native-community/datetimepicker`, `expo-print`, so this needs a store build, not only a JS update.
+
+Fixed: all-day events on the wrong day outside UTC; "Add Google Meet" filled in `meet.google.com/new`, a different meeting for every guest; white on light blue buttons and light-theme red/green/amber text below 4.5:1 (guarded by `tests/theme-contrast.test.ts`); switches almost invisible in dark; the round button covering the last list row; hardware Back leaving the whole rules page from the rule form.
+
+Screen readers: every touchable has a role, icon-only buttons have names, inbox rows read "Unread, sender, date, subject…" and offer star and swipe actions, rows announce checked/unchecked while selecting, and the account and folder pickers are separate items on iOS (they were read as one button).
+
+**Local iOS trap.** After `pod install`, a debug build can crash at launch in `Props::Props()` (SIGBUS). The installed `ExpoModulesCore.xcframework` is the release flavour while `ios/Pods/<module>/artifacts/.last_build_configuration` says `debug`, so Expo's switch step skips it. Write `release` into those marker files (ExpoFileSystem, ExpoFont, ExpoModulesCore, ExpoModulesWorklets, ExpoPrint) and build again. After such a crash the simulator may claim `libSystem` is missing until it is rebooted. Release archives use matching files.
+
+**Verified** against a local server with a real mailbox: `tsc`, 101 unit tests, `expo-doctor` 21/21, debug builds on both platforms.
+- Android emulator, light and dark: sign-in, inbox, search, send with undo, Undo for swipe, batch, move and snooze, folders, rules (create, edit, run), block and unblock, vacation reply, source and .eml share sheet, print preview, preferences, sign-out, calendar create, edit and delete including one date of a series, all-day events in Nicosia and New York.
+- iPhone 17 simulator (iOS 27.3): sign-in, calendar with the native picker, print (also cancelled), source and .eml share sheet, archive and Undo, rule delete, folders, vacation reply, preferences and selection in dark, and labels as read from the accessibility tree.
+
+**UNKNOWN:** physical devices; a real VoiceOver or TalkBack session; release builds with the two new native modules; vacation reply reaching an outside sender (server side). Seen once on iOS and not reproduced: the accessibility tree was empty right after the new-event form closed.

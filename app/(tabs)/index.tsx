@@ -34,6 +34,7 @@ import {
   MailOpen,
   ShieldAlert,
   FolderInput,
+  Folder as FolderIcon,
   Clock,
   FileText,
   AlarmClock,
@@ -63,6 +64,9 @@ import type { SwipeSpec } from "../../src/services/swipe";
 import { AddAccountModal } from "../../src/components/AddAccountModal";
 import { MoveFolderModal } from "../../src/components/MoveFolderModal";
 import { Spacing, Typography } from "../../src/constants/theme";
+import { folderTitle, ownFolders } from "../../src/services/folders";
+import { onMailRestored, undoFiling } from "../../src/services/filing";
+import type { FilingAction } from "../../src/services/undo";
 
 const PAGE_SIZE = 30;
 
@@ -94,6 +98,9 @@ export default function InboxScreen() {
     null,
   );
   const [selectedView, setSelectedView] = useState<string>("inbox");
+  /** One of the person's own folders, open in place of a view. */
+  const [ownFolder, setOwnFolder] = useState<{ id: string; title: string } | null>(null);
+  const [folderAccounts, setFolderAccounts] = useState<Awaited<ReturnType<typeof api.folders.list>>["accounts"]>([]);
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
@@ -176,7 +183,8 @@ export default function InboxScreen() {
         const res = await api.messages.list({
           page: pageToFetch,
           limit: PAGE_SIZE,
-          view: selectedView,
+          view: ownFolder ? "all" : selectedView,
+          folderId: ownFolder?.id,
           accountId: selectedAccountId || undefined,
           unreadOnly: unreadOnly || undefined,
           query: debouncedQuery || undefined,
@@ -236,7 +244,7 @@ export default function InboxScreen() {
         }
       }
     },
-    [selectedView, selectedAccountId, unreadOnly, debouncedQuery, latestRequest],
+    [selectedView, ownFolder, selectedAccountId, unreadOnly, debouncedQuery, latestRequest],
   );
 
   // The screen's current fetcher, for async work that outlives a filter change.
@@ -244,6 +252,35 @@ export default function InboxScreen() {
   fetchRef.current = fetchMessages;
 
   const hasMountedInboxRef = useRef(false);
+
+  // An Undo pressed after leaving a message brings mail back into this list.
+  useEffect(
+    () =>
+      onMailRestored(() => {
+        void fetchRef.current(1, true);
+        void loadAccounts();
+      }),
+    [loadAccounts],
+  );
+
+  const openFolderPicker = () => {
+    setFolderModalVisible(true);
+    api.folders.list().then(
+      (res) => setFolderAccounts(res.accounts || []),
+      (err) => console.warn("Could not load folders:", err),
+    );
+  };
+  const openView = (view: string, folder: { id: string; title: string } | null = null) => {
+    setSelectedView(view);
+    setOwnFolder(folder);
+    setFolderModalVisible(false);
+  };
+  const openAccount = (accountId: string | null) => {
+    setSelectedAccountId(accountId);
+    // A folder belongs to one account, so it does not survive the switch.
+    if (ownFolder) openView("inbox");
+    setAccountModalVisible(false);
+  };
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -351,6 +388,24 @@ export default function InboxScreen() {
     );
   };
 
+  /** Undo for mail that just left this list: it also puts the rows back where they were. */
+  const undoRemoval = (
+    action: FilingAction,
+    ids: ReadonlySet<string>,
+    forever = action === "trash" && selectedView === "trash",
+  ) => {
+    const rows = messagesRef.current.map((item, index) => ({ item, index })).filter(({ item }) => ids.has(item.id));
+    const list = fetchRef.current;
+    return undoFiling(action, rows.map(({ item }) => item), {
+      forever,
+      onUndone: () => {
+        // Another folder, search or filter is open by now.
+        if (fetchRef.current !== list) return;
+        setMessages((prev) => rows.reduce((all, { item, index }) => restoreItem(all, item, index), prev));
+      },
+    });
+  };
+
   // One message leaving the list (archive, trash, spam, snooze, inbox).
   const removeOne = async (
     id: string,
@@ -368,10 +423,12 @@ export default function InboxScreen() {
       snooze: ["Snooze", "Snoozed"],
       unsnooze: ["Unsnooze", "Back in the inbox"],
     }[action] as [string, string];
+    const successAction = undoRemoval(action, new Set([id]));
     remove();
     await runAction({
       label,
       success,
+      successAction,
       accountId: item?.accountId,
       run: () => api.messages.batch([id], action, undefined, until?.toISOString()),
       onFinalFailure: () => {
@@ -484,6 +541,7 @@ export default function InboxScreen() {
       const ok = await runAction({
         label: `${verb} ${ids.length} message${ids.length === 1 ? "" : "s"}`,
         success: (r) => `${verb}: ${r.affectedCount ?? ids.length} done`,
+        successAction: action === "mark-read" ? null : undoRemoval(action, idSet),
         run: () => api.messages.batch(ids, action),
         onRetrySuccess: apply,
       });
@@ -511,6 +569,7 @@ export default function InboxScreen() {
       const ok = await runAction({
         label: `Move ${moveIds.length} message${moveIds.length === 1 ? "" : "s"}`,
         success: "Moved",
+        successAction: undoRemoval(action, setIds),
         run: () => api.messages.batch(moveIds, action, folderId),
         onRetrySuccess: apply,
       });
@@ -629,6 +688,7 @@ export default function InboxScreen() {
   };
 
   const getViewLabel = () => {
+    if (ownFolder) return ownFolder.title;
     const found = FOLDERS.find((f) => f.id === selectedView);
     return found ? found.label : "Inbox";
   };
@@ -648,6 +708,8 @@ export default function InboxScreen() {
               styles.accountSelectorButton,
               { backgroundColor: colors.surfaceHighlight },
             ]}
+            accessibilityRole="button"
+            accessibilityLabel={`Account: ${getAccountLabel()}`}
             onPress={() => setAccountModalVisible(true)}
           >
             <Text
@@ -671,7 +733,9 @@ export default function InboxScreen() {
               styles.folderSelectorButton,
               { backgroundColor: colors.surfaceHighlight },
             ]}
-            onPress={() => setFolderModalVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Folder: ${getViewLabel()}`}
+            onPress={openFolderPicker}
           >
             <Text
               numberOfLines={1}
@@ -696,6 +760,8 @@ export default function InboxScreen() {
                 borderColor: unreadOnly ? colors.primary : colors.border,
               },
             ]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: unreadOnly }}
             onPress={() => setUnreadOnly(!unreadOnly)}
           >
             <Text
@@ -718,6 +784,9 @@ export default function InboxScreen() {
                 borderColor: selectMode ? colors.primary : colors.border,
               },
             ]}
+            accessibilityRole="button"
+            accessibilityLabel="Select messages"
+            accessibilityState={{ selected: selectMode }}
             onPress={toggleSelectMode}
           >
             <ListChecks
@@ -749,7 +818,12 @@ export default function InboxScreen() {
             autoCapitalize="none"
           />
           {searchQuery ? (
-            <TouchableOpacity onPress={() => handleSearchChange("")}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={14}
+              onPress={() => handleSearchChange("")}
+            >
               <X size={16} color={colors.textMuted} />
             </TouchableOpacity>
           ) : null}
@@ -777,6 +851,7 @@ export default function InboxScreen() {
             {error}
           </Text>
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => fetchMessages(1)}
             style={styles.retryButton}
           >
@@ -829,6 +904,8 @@ export default function InboxScreen() {
       ) : (
         <FlatList
           data={messages}
+          // Keeps the last message clear of the button.
+          contentContainerStyle={{ paddingBottom: 96 }}
           keyExtractor={(item) => item.id}
           renderItem={renderRow}
           initialNumToRender={10}
@@ -894,8 +971,10 @@ export default function InboxScreen() {
       {/* Floating Compose Button */}
       {!selectMode && (
         <TouchableOpacity
-          style={[styles.fab, { backgroundColor: colors.primary }]}
+          style={[styles.fab, { backgroundColor: colors.primaryDark }]}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Compose"
           onPress={() => router.push("/compose")}
         >
           <Edit size={22} color="#FFFFFF" />
@@ -911,6 +990,7 @@ export default function InboxScreen() {
           ]}
         >
           <TouchableOpacity
+            accessibilityRole="button"
             style={styles.batchBtn}
             disabled={batchLoading || selectedIds.size === 0}
             onPress={() => handleBatchAction("mark-read")}
@@ -937,6 +1017,7 @@ export default function InboxScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             style={styles.batchBtn}
             disabled={batchLoading || selectedIds.size === 0}
             onPress={() => handleBatchAction("archive")}
@@ -964,18 +1045,19 @@ export default function InboxScreen() {
 
           {selectedView === "spam" ? (
             <TouchableOpacity
+              accessibilityRole="button"
               style={styles.batchBtn}
               disabled={batchLoading || selectedIds.size === 0}
               onPress={() => handleBatchAction("inbox")}
             >
               <Inbox
                 size={18}
-                color={selectedIds.size === 0 ? colors.textMuted : "#10B981"}
+                color={selectedIds.size === 0 ? colors.textMuted : colors.success}
               />
               <Text
                 style={[
                   styles.batchBtnText,
-                  { color: selectedIds.size === 0 ? colors.textMuted : "#10B981" },
+                  { color: selectedIds.size === 0 ? colors.textMuted : colors.success },
                 ]}
               >
                 Not Spam
@@ -983,18 +1065,19 @@ export default function InboxScreen() {
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
+              accessibilityRole="button"
               style={styles.batchBtn}
               disabled={batchLoading || selectedIds.size === 0}
               onPress={() => handleBatchAction("spam")}
             >
               <ShieldAlert
                 size={18}
-                color={selectedIds.size === 0 ? colors.textMuted : "#F59E0B"}
+                color={selectedIds.size === 0 ? colors.textMuted : colors.warning}
               />
               <Text
                 style={[
                   styles.batchBtnText,
-                  { color: selectedIds.size === 0 ? colors.textMuted : "#F59E0B" },
+                  { color: selectedIds.size === 0 ? colors.textMuted : colors.warning },
                 ]}
               >
                 Spam
@@ -1003,6 +1086,7 @@ export default function InboxScreen() {
           )}
 
           <TouchableOpacity
+            accessibilityRole="button"
             style={styles.batchBtn}
             disabled={batchLoading || selectedIds.size === 0}
             onPress={() => {
@@ -1032,6 +1116,7 @@ export default function InboxScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
+            accessibilityRole="button"
             style={styles.batchBtn}
             disabled={batchLoading || selectedIds.size === 0}
             onPress={() => confirmDelete(selectedIds.size, () => handleBatchAction("trash"))}
@@ -1053,7 +1138,9 @@ export default function InboxScreen() {
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.batchBtn} onPress={toggleSelectMode}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            style={styles.batchBtn} onPress={toggleSelectMode}>
             <X size={18} color={colors.textSecondary} />
             <Text
               style={[styles.batchBtnText, { color: colors.textSecondary }]}
@@ -1074,6 +1161,9 @@ export default function InboxScreen() {
         onRequestClose={() => setAccountModalVisible(false)}
       >
         <TouchableOpacity
+          // The backdrop must not swallow the list for screen readers.
+          accessible={false}
+          onAccessibilityEscape={() => setAccountModalVisible(false)}
           style={styles.modalBackdrop}
           activeOpacity={1}
           onPress={() => setAccountModalVisible(false)}
@@ -1089,6 +1179,7 @@ export default function InboxScreen() {
             </Text>
             <ScrollView>
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.modalItem,
                   {
@@ -1098,10 +1189,7 @@ export default function InboxScreen() {
                         : "transparent",
                   },
                 ]}
-                onPress={() => {
-                  setSelectedAccountId(null);
-                  setAccountModalVisible(false);
-                }}
+                onPress={() => openAccount(null)}
               >
                 <Text
                   style={[styles.modalItemText, { color: colors.textPrimary }]}
@@ -1115,6 +1203,7 @@ export default function InboxScreen() {
 
               {accounts.map((acc) => (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   key={acc.id}
                   style={[
                     styles.modalItem,
@@ -1125,10 +1214,7 @@ export default function InboxScreen() {
                           : "transparent",
                     },
                   ]}
-                  onPress={() => {
-                    setSelectedAccountId(acc.id);
-                    setAccountModalVisible(false);
-                  }}
+                  onPress={() => openAccount(acc.id)}
                 >
                   <View>
                     <Text
@@ -1155,6 +1241,7 @@ export default function InboxScreen() {
               ))}
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.modalItem,
                   {
@@ -1198,6 +1285,9 @@ export default function InboxScreen() {
         onRequestClose={() => setFolderModalVisible(false)}
       >
         <TouchableOpacity
+          // The backdrop must not swallow the list for screen readers.
+          accessible={false}
+          onAccessibilityEscape={() => setFolderModalVisible(false)}
           style={styles.modalBackdrop}
           activeOpacity={1}
           onPress={() => setFolderModalVisible(false)}
@@ -1214,7 +1304,7 @@ export default function InboxScreen() {
             <ScrollView>
               {FOLDERS.map((f) => {
                 const IconComponent = f.icon;
-                const isSelected = selectedView === f.id;
+                const isSelected = !ownFolder && selectedView === f.id;
                 return (
                   <TouchableOpacity
                     key={f.id}
@@ -1226,10 +1316,9 @@ export default function InboxScreen() {
                           : "transparent",
                       },
                     ]}
-                    onPress={() => {
-                      setSelectedView(f.id);
-                      setFolderModalVisible(false);
-                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    onPress={() => openView(f.id)}
                   >
                     <View
                       style={{ flexDirection: "row", alignItems: "center" }}
@@ -1261,6 +1350,70 @@ export default function InboxScreen() {
                   </TouchableOpacity>
                 );
               })}
+              {folderAccounts
+                .filter((account) => !selectedAccountId || account.id === selectedAccountId)
+                .map((account) => ({ account, folders: ownFolders(account.folders) }))
+                .filter(({ folders }) => folders.length > 0)
+                .map(({ account, folders }) => (
+                  <View key={account.id}>
+                    <Text style={[styles.folderGroupTitle, { color: colors.textSecondary }]}>{account.label}</Text>
+                    {folders.map((folder) => {
+                      const isSelected = ownFolder?.id === folder.id;
+                      return (
+                        <TouchableOpacity
+                          key={folder.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isSelected }}
+                          style={[
+                            styles.modalItem,
+                            { backgroundColor: isSelected ? colors.surfaceHighlight : "transparent" },
+                          ]}
+                          onPress={() => openView("folder", { id: folder.id, title: folderTitle(folder) })}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                            <FolderIcon
+                              size={18}
+                              color={isSelected ? colors.primary : colors.textSecondary}
+                              style={{ marginRight: 12 }}
+                            />
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.modalItemText,
+                                { flex: 1, color: isSelected ? colors.primary : colors.textPrimary },
+                              ]}
+                            >
+                              {folderTitle(folder)}
+                            </Text>
+                          </View>
+                          {folder.unreadCount > 0 ? (
+                            <Text style={{ color: colors.textSecondary, marginRight: isSelected ? 8 : 0 }}>
+                              {folder.unreadCount}
+                            </Text>
+                          ) : null}
+                          {isSelected && <Check size={18} color={colors.primary} />}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))}
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={[
+                  styles.modalItem,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, marginTop: 4 },
+                ]}
+                onPress={() => {
+                  setFolderModalVisible(false);
+                  router.push("/folders" as any);
+                }}
+              >
+                <Text
+                  style={[styles.modalItemText, { color: colors.primary, fontWeight: Typography.weights.semibold }]}
+                >
+                  Manage folders
+                </Text>
+              </TouchableOpacity>
             </ScrollView>
           </View>
         </TouchableOpacity>
@@ -1295,6 +1448,13 @@ export default function InboxScreen() {
 }
 
 const styles = StyleSheet.create({
+  folderGroupTitle: {
+    fontSize: Typography.sizes.sm,
+    fontWeight: Typography.weights.semibold,
+    marginTop: Spacing.md,
+    marginBottom: Spacing.xs,
+    marginLeft: Spacing.md,
+  },
   container: {
     flex: 1,
   },
@@ -1313,7 +1473,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 44,
     borderRadius: 8,
     marginRight: 6,
     maxWidth: 140,
@@ -1326,7 +1486,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 44,
     borderRadius: 8,
     marginRight: 6,
     maxWidth: 120,
@@ -1337,7 +1497,8 @@ const styles = StyleSheet.create({
   },
   unreadChip: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 44,
+    justifyContent: "center",
     borderRadius: 8,
     borderWidth: 1,
     marginLeft: "auto",
@@ -1347,8 +1508,8 @@ const styles = StyleSheet.create({
     fontWeight: Typography.weights.semibold,
   },
   selectChip: {
-    width: 28,
-    height: 28,
+    width: 44,
+    height: 44,
     borderRadius: 8,
     borderWidth: 1,
     marginLeft: 6,

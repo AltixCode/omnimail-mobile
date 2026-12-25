@@ -33,3 +33,18 @@ test("selected chips are readable: primary text on the primary tint", () => {
     assert.ok(ratio >= 4.5, `${scheme} primary on primaryLight: ${ratio.toFixed(2)}`);
   }
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  const palette = Colors[scheme];
+  test(`white text is readable on ${scheme} filled buttons`, () => {
+    for (const fill of ["primaryDark", "dangerFill"] as const) assert.ok(contrast("#FFFFFF", palette[fill]) >= 4.5, fill);
+  });
+  test(`${scheme} status colours are readable as text, also on their own tint`, () => {
+    for (const status of ["danger", "warning", "success"] as const) {
+      for (const surface of ["background", "surface", "surfaceElevated", `${status}Light`] as const) {
+        const ratio = contrast(palette[status], palette[surface]);
+        assert.ok(ratio >= 4.5, `${status} on ${surface}: ${ratio.toFixed(2)}`);
+      }
+    }
+  });
+}

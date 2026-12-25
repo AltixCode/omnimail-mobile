@@ -43,7 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       setToken(null);
       setIsAuthenticated(false);
-      toast.error("Signed out", { description: "Your session ended. Please sign in again." });
+      toast.warning("Signed out", { description: "Your session ended. Please sign in again." });
     });
   }, []);
 

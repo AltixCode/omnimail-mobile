@@ -17,6 +17,7 @@ import {
   Clock,
 } from "lucide-react-native";
 import { useTheme } from "../context/ThemeContext";
+import { cardLabel } from "../services/cardLabel";
 import { usePreferences } from "../context/PreferencesContext";
 import type { SwipeSpec } from "../services/swipe";
 import { MessageListItem } from "../types";
@@ -86,11 +87,18 @@ export function MessageCard({
 
   return (
     <Pressable
+      accessibilityRole={selectMode ? "checkbox" : "button"}
+      accessibilityState={selectMode ? { checked: !!selected } : undefined}
       onPress={onPress}
       onLongPress={onLongPress}
-      accessibilityActions={swipeActions.map((spec) => ({ name: spec.action, label: spec.label }))}
-      onAccessibilityAction={(event) =>
-        onSwipeAction?.(event.nativeEvent.actionName as SwipeSpec["action"])
+      accessibilityLabel={cardLabel(message, senderDisplayName, formatDate(message.date))}
+      // A screen reader reads the card as one item, so its buttons are offered as actions.
+      accessibilityActions={[
+        ...swipeActions.map((spec) => ({ name: spec.action, label: spec.label })),
+        ...(onToggleStar ? [{ name: "toggleStar", label: message.isStarred ? "Remove star" : "Add star" }] : []),
+      ]}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) =>
+        actionName === "toggleStar" ? onToggleStar?.() : onSwipeAction?.(actionName as SwipeSpec["action"])
       }
       style={({ pressed }) => [
         styles.card,
@@ -111,8 +119,8 @@ export function MessageCard({
             {selected ? (
               <CheckCircle2
                 size={20}
-                color={colors.primary}
-                fill={colors.primary}
+                color="#FFFFFF"
+                fill={colors.primaryDark}
               />
             ) : (
               <Circle size={20} color={colors.textMuted} />
@@ -198,6 +206,8 @@ export function MessageCard({
 
           {onToggleStar && (
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={message.isStarred ? "Remove star" : "Add star"}
               onPress={onToggleStar}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               style={styles.starButton}

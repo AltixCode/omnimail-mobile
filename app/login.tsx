@@ -207,6 +207,7 @@ export default function LoginScreen() {
                 const isSelected = !isCustomServer && url.trim() === preset.url;
                 return (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={preset.url}
                     style={[
                       styles.presetChip,
@@ -236,6 +237,7 @@ export default function LoginScreen() {
               })}
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.presetChip,
                   {
@@ -291,6 +293,7 @@ export default function LoginScreen() {
             {/* Mode Switcher Tabs */}
             <View style={[styles.tabBar, { backgroundColor: colors.surfaceHighlight }]}>
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.tabButton,
                   mode === "login" && [styles.activeTab, { backgroundColor: colors.surface }],
@@ -314,6 +317,7 @@ export default function LoginScreen() {
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[
                   styles.tabButton,
                   mode === "register" && [styles.activeTab, { backgroundColor: colors.surface }],
@@ -413,6 +417,7 @@ export default function LoginScreen() {
 
             {/* Quick Switch Link */}
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => {
                 setMode(mode === "login" ? "register" : "login");
                 setError(null);

@@ -10,6 +10,7 @@
     "test": "node --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
+    "@react-native-community/datetimepicker": "9.1.0",
     "@react-native-documents/viewer": "^4.1.0",
     "@sentry/react-native": "~7.11.0",
     "date-fns": "^4.1.0",
@@ -22,6 +23,7 @@
     "expo-file-system": "~57.0.7",
     "expo-linking": "~57.0.14",
     "expo-notifications": "~57.0.26",
+    "expo-print": "~57.0.2",
     "expo-router": "~57.0.32",
     "expo-secure-store": "~57.0.4",
     "expo-sharing": "~57.0.27",

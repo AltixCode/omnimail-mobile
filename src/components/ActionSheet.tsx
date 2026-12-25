@@ -41,7 +41,9 @@ export function ActionSheet({ sheet, onClose }: { sheet: Sheet | null; onClose: 
 
   return (
     <Modal visible={sheet !== null} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} accessibilityLabel="Close menu" onPress={onClose} />
+      <Pressable
+        accessibilityRole="button"
+        style={styles.backdrop} accessibilityLabel="Close menu" onPress={onClose} />
       <View style={[styles.sheet, { backgroundColor: colors.surface, paddingBottom: insets.bottom + Spacing.sm }]}>
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.textPrimary }]}>
           {sheet?.title}

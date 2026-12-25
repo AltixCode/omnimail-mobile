@@ -39,16 +39,16 @@ export function Button({
     if (disabled) return colors.border;
     switch (variant) {
       case "primary":
-        return colors.primary;
+        return colors.primaryDark;
       case "secondary":
         return colors.surfaceHighlight;
       case "danger":
-        return colors.danger;
+        return colors.dangerFill;
       case "outline":
       case "ghost":
         return "transparent";
       default:
-        return colors.primary;
+        return colors.primaryDark;
     }
   };
 
@@ -94,6 +94,7 @@ export function Button({
 
   return (
     <TouchableOpacity
+      accessibilityRole="button"
       onPress={onPress}
       disabled={disabled || loading}
       activeOpacity={0.7}

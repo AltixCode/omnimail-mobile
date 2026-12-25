@@ -183,7 +183,11 @@ export function AddAccountModal({
                 Connect an external IMAP / SMTP mailbox
               </Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              onPress={onClose}
+              style={styles.closeBtn}>
               <X size={20} color={colors.textSecondary} />
             </TouchableOpacity>
           </View>
@@ -220,6 +224,7 @@ export function AddAccountModal({
                 const isSelected = selectedProvider === p.name;
                 return (
                   <TouchableOpacity
+                    accessibilityRole="button"
                     key={p.name}
                     style={[
                       styles.presetBadge,
@@ -276,6 +281,7 @@ export function AddAccountModal({
             />
 
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => setShowAdvanced(!showAdvanced)}
               style={styles.advancedToggle}
             >

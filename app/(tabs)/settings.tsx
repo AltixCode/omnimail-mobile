@@ -5,13 +5,13 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Switch,
   Alert,
   ActivityIndicator,
   Modal,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { ThemedSwitch } from "../../src/components/ThemedSwitch";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Notifications from "expo-notifications";
@@ -24,6 +24,9 @@ import {
   LogOut,
   ChevronRight,
   SlidersHorizontal,
+  ListFilter,
+  FolderCog,
+  Plane,
   ShieldCheck,
   Send,
   Smartphone,
@@ -484,6 +487,78 @@ export default function SettingsScreen() {
             <ChevronRight size={18} color={colors.textMuted} />
           </View>
         </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open rules and blocked senders"
+          onPress={() => router.push("/filters" as any)}
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.surface, borderColor: colors.border, minHeight: 44 },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+              <ListFilter size={20} color={colors.primary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                  Rules and blocked senders
+                </Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                  Sort new mail by itself and keep senders out.
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open folders"
+          onPress={() => router.push("/folders" as any)}
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.surface, borderColor: colors.border, minHeight: 44 },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+              <FolderCog size={20} color={colors.primary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                  Folders
+                </Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                  Make, rename and delete your own folders.
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Open vacation reply"
+          onPress={() => router.push("/vacation" as any)}
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.surface, borderColor: colors.border, minHeight: 44 },
+          ]}
+        >
+          <View style={styles.sectionHeaderRow}>
+            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+              <Plane size={20} color={colors.primary} style={{ marginRight: 8 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                  Vacation reply
+                </Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                  Answer by itself while you are away.
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
         {/* Profile Card */}
         <View
           style={[
@@ -572,6 +647,7 @@ export default function SettingsScreen() {
               Connected Accounts ({accounts.length})
             </Text>
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={() => setAddAccountVisible(true)}
               style={[
                 styles.addAccountHeaderBtn,
@@ -597,6 +673,7 @@ export default function SettingsScreen() {
           {/* JSON Export / Import Action Row */}
           <View style={styles.jsonActionRow}>
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={handleExportAccountsJson}
               disabled={isExportingAccounts || accounts.length === 0}
               style={[
@@ -619,6 +696,7 @@ export default function SettingsScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
+              accessibilityRole="button"
               onPress={handleImportAccountsJson}
               disabled={isImportingAccounts}
               style={[
@@ -748,18 +826,12 @@ export default function SettingsScreen() {
                           Fetch emails and calendar for this account
                         </Text>
                       </View>
-                      <Switch
+                      <ThemedSwitch label={`Fetch mail for ${acc.emailAddress}`}
                         value={isAccountActive}
                         disabled={isToggling}
-                        onValueChange={(val) =>
+                        onChange={(val) =>
                           handleToggleAccountSetting(acc, { syncActive: val })
                         }
-                        trackColor={{
-                          false: colors.textMuted,
-                          true: colors.primary,
-                        }}
-                        thumbColor="#FFFFFF"
-                        ios_backgroundColor={colors.surface}
                       />
                     </View>
 
@@ -797,20 +869,14 @@ export default function SettingsScreen() {
                           Include calendar events from this account
                         </Text>
                       </View>
-                      <Switch
+                      <ThemedSwitch label={`Calendar sync for ${acc.emailAddress}`}
                         value={isCalendarActive}
                         disabled={isToggling || !isAccountActive}
-                        onValueChange={(val) =>
+                        onChange={(val) =>
                           handleToggleAccountSetting(acc, {
                             calendarSyncActive: val,
                           })
                         }
-                        trackColor={{
-                          false: colors.textMuted,
-                          true: colors.success,
-                        }}
-                        thumbColor="#FFFFFF"
-                        ios_backgroundColor={colors.surface}
                       />
                     </View>
                   </View>
@@ -846,12 +912,9 @@ export default function SettingsScreen() {
             {registeringPush ? (
               <ActivityIndicator size="small" color={colors.primary} />
             ) : (
-              <Switch
+              <ThemedSwitch label="Push notifications"
                 value={pushEnabled}
-                onValueChange={handleTogglePush}
-                trackColor={{ false: colors.textMuted, true: colors.primary }}
-                thumbColor="#FFFFFF"
-                ios_backgroundColor={colors.surface}
+                onChange={handleTogglePush}
               />
             )}
           </View>
@@ -933,7 +996,7 @@ export default function SettingsScreen() {
             <TouchableOpacity
               accessibilityRole="button"
               onPress={() => setTestErrorId(sendTestErrorReport() ?? null)}
-              style={[styles.trustedSenderAddButton, { backgroundColor: colors.primary, alignSelf: "flex-start", width: "auto", minHeight: 46, paddingHorizontal: 16 }]}
+              style={[styles.trustedSenderAddButton, { backgroundColor: colors.primaryDark, alignSelf: "flex-start", width: "auto", minHeight: 46, paddingHorizontal: 16 }]}
             >
               <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Send test error report</Text>
             </TouchableOpacity>
@@ -1015,12 +1078,14 @@ export default function SettingsScreen() {
               />
             </View>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Add trusted sender"
               onPress={handleAddTrustedSender}
               disabled={addingSender || !newSenderInput.trim()}
               style={[
                 styles.trustedSenderAddButton,
                 {
-                  backgroundColor: colors.primary,
+                  backgroundColor: colors.primaryDark,
                   opacity: addingSender || !newSenderInput.trim() ? 0.5 : 1,
                 },
               ]}
@@ -1070,6 +1135,8 @@ export default function SettingsScreen() {
                     {sender.email}
                   </Text>
                   <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${sender.email}`}
                     onPress={() => handleRemoveTrustedSender(sender.email)}
                     hitSlop={8}
                   >
@@ -1116,6 +1183,7 @@ export default function SettingsScreen() {
 
           {/* Automatic Option */}
           <TouchableOpacity
+            accessibilityRole="button"
             onPress={() => handleUpdateMode("automatic")}
             style={[
               styles.tzOptionRow,
@@ -1142,6 +1210,10 @@ export default function SettingsScreen() {
 
           {/* Manual Option */}
           <TouchableOpacity
+            accessibilityRole="button"
+            // iOS reads the row as one item, which hides the button inside.
+            accessibilityActions={timezoneMode === "manual" ? [{ name: "change", label: "Change timezone" }] : []}
+            onAccessibilityAction={() => setTzModalVisible(true)}
             onPress={() => handleUpdateMode("manual")}
             style={[
               styles.tzOptionRow,
@@ -1167,6 +1239,7 @@ export default function SettingsScreen() {
 
               {timezoneMode === "manual" && (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   onPress={() => setTzModalVisible(true)}
                   style={[styles.changeTzButton, { backgroundColor: colors.surfaceHighlight }]}
                 >
@@ -1269,6 +1342,8 @@ export default function SettingsScreen() {
                 Select Timezone
               </Text>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
                 onPress={() => setTzModalVisible(false)}
                 hitSlop={8}
               >
@@ -1289,6 +1364,7 @@ export default function SettingsScreen() {
                 tz.toLowerCase().includes(tzSearch.toLowerCase())
               ).map((tz) => (
                 <TouchableOpacity
+                  accessibilityRole="button"
                   key={tz}
                   onPress={() => handleSelectManualTimezone(tz)}
                   style={[
@@ -1356,6 +1432,8 @@ export default function SettingsScreen() {
                 </Text>
               </View>
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Close"
                 onPress={closeDeleteModal}
                 disabled={deletingAccount}
                 hitSlop={8}

@@ -25,6 +25,8 @@ export interface Folder {
   name: string;
   path: string;
   specialUse?: string | null;
+  /** What the folder is for; null for one people made. Missing on older servers. */
+  role?: "inbox" | "sent" | "drafts" | "trash" | "spam" | "archive" | null;
   unreadCount: number;
   totalCount: number;
 }

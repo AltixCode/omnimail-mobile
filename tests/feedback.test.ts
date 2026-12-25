@@ -109,3 +109,20 @@ test("toastStore notifies subscribers and dismiss removes the toast", () => {
   assert.equal(toastStore.get().some((t) => t.id === id), false);
   off();
 });
+
+test("a success toast can carry an action and then stays longer", async () => {
+  let undone = 0;
+  await runAction({
+    label: "Archive",
+    success: "Archived",
+    toastId: "with-undo",
+    successAction: { label: "Undo", onPress: () => void undone++ },
+    run: async () => 1,
+  });
+  const shown = toastStore.get().find((t) => t.id === "with-undo")!;
+  assert.equal(shown.action?.label, "Undo");
+  assert.equal(shown.duration, 7000);
+  shown.action!.onPress();
+  assert.equal(undone, 1);
+  assert.equal(toastStore.get().some((t) => t.id === "with-undo"), false, "it goes away once used");
+});
