@@ -1,6 +1,7 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { MAIL_VIEW_LIB } from "../src/services/mailView.ts";
+import { MAIL_VIEW_LIB, mailLayout } from "../src/services/mailView.ts";
 
 const lib = new Function(`${MAIL_VIEW_LIB}; return { parseColor, contrast, darkBackground, readableText, fitScale };`)();
 
@@ -39,4 +40,22 @@ test("wide mail is scaled to fit, but never below a readable size", () => {
   assert.equal(lib.fitScale(390, 600), 0.65);
   assert.equal(lib.fitScale(390, 2000), 0.55);
   assert.equal(lib.fitScale(0, 0), 1);
+});
+
+test("the mail body takes the whole touch only for a pinch", () => {
+  const source = readFileSync(new URL("../src/components/MailBody.tsx", import.meta.url), "utf8");
+  // On Android a bare nestedScrollEnabled claims every drag, and the view is as tall as the mail, so nothing scrolls.
+  assert.match(source, /nestedScrollEnabled=\{pinching\}/);
+});
+
+test("the view grows with zoomed mail, so the page can scroll all of it", () => {
+  const report = (height: unknown, zoom: unknown, top: unknown) => mailLayout(JSON.stringify({ height, zoom, top }));
+  assert.deepEqual(report(1200.2, 1, 0), { height: 1201, shift: 0 });
+  assert.deepEqual(report(1000, 2, 150), { height: 2000, shift: 300 });
+});
+
+test("a broken layout report is ignored", () => {
+  for (const data of ["", "abc", "null", "12", "{}", '{"height":0,"zoom":1,"top":0}', '{"height":-5,"zoom":1,"top":0}', '{"height":100,"zoom":0,"top":0}', '{"height":"x","zoom":1,"top":0}']) {
+    assert.equal(mailLayout(data), null, data);
+  }
 });

@@ -95,18 +95,53 @@ const APPLY = `
   }
 `;
 
-/** The full script for one message. */
-export function mailViewScript(isDark: boolean): string {
+export interface MailLayout {
+  height: number;
+  /** How far the page must move to keep the same text on screen. */
+  shift: number;
+}
+
+/** Reads what the page script reports; null when it is not a usable layout. */
+export function mailLayout(data: string): MailLayout | null {
+  let report: { height?: unknown; zoom?: unknown; top?: unknown } | null;
+  try {
+    report = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const height = Number(report?.height);
+  const zoom = Number(report?.zoom);
+  if (!(height > 0) || !(zoom > 0)) return null;
+  return { height: Math.ceil(height * zoom), shift: Math.round((Number(report?.top) || 0) * zoom) };
+}
+
+/**
+ * The full script for one message. With growWithZoom the reported size follows a
+ * pinch: Android cannot hand a drag from the mail to the page halfway.
+ */
+export function mailViewScript(isDark: boolean, growWithZoom: boolean): string {
   return `${MAIL_VIEW_LIB}${APPLY}
-    function reportHeight() {
-      var h = Math.ceil(document.body.getBoundingClientRect().bottom);
-      if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(String(h));
+    var viewport = ${growWithZoom} && window.visualViewport;
+    function report() {
+      var zoom = viewport ? viewport.scale : 1;
+      if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({
+        height: document.body.getBoundingClientRect().bottom + window.scrollY,
+        zoom: zoom,
+        top: viewport ? viewport.pageTop : 0
+      }));
     }
-    function layout() { fitMail(); reportHeight(); }
+    function layout() { fitMail(); report(); }
     ${isDark ? "darkenMail();" : ""}
     layout();
     window.addEventListener("load", layout);
     [].forEach.call(document.images, function (img) { img.addEventListener("load", layout); });
-    if (window.ResizeObserver) new ResizeObserver(reportHeight).observe(document.body);
+    if (window.ResizeObserver) new ResizeObserver(report).observe(document.body);
+    if (viewport) {
+      var settled;
+      viewport.addEventListener("resize", function () {
+        clearTimeout(settled);
+        settled = setTimeout(report, 150);
+      });
+    }
   `;
 }

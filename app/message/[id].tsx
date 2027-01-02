@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { WebView } from "react-native-webview";
+import { MailBody } from "../../src/components/MailBody";
 import { format, parseISO } from "date-fns";
 import * as Print from "expo-print";
 import type { AttachmentAction } from "../../src/services/attachments";
@@ -75,7 +75,8 @@ export default function MessageDetailScreen() {
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [message, setMessage] = useState<MessageDetail | null>(null);
   const [thread, setThread] = useState<MessageDetail[]>([]);
-  const [webViewHeight, setWebViewHeight] = useState(300);
+  const scrollView = useRef<ScrollView>(null);
+  const scrollY = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
@@ -191,7 +192,6 @@ export default function MessageDetailScreen() {
     try {
       setLoading(true);
       setError(null);
-      setWebViewHeight(300);
       setLoadRemoteImages(false);
       const res = await api.messages.get(msgId);
       void dismissMessageNotificationsAsync(msgId);
@@ -750,7 +750,7 @@ export default function MessageDetailScreen() {
         </head>
         <body>
           ${bodyHtml}
-          <script nonce="${scriptNonce}">${mailViewScript(isDark)}
+          <script nonce="${scriptNonce}">${mailViewScript(isDark, Platform.OS === "android")}
           </script>
         </body>
       </html>
@@ -897,7 +897,14 @@ export default function MessageDetailScreen() {
         </View>
       </View>
 
-      <ScrollView style={styles.scrollArea}>
+      <ScrollView
+        ref={scrollView}
+        style={styles.scrollArea}
+        scrollEventThrottle={16}
+        onScroll={(event) => {
+          scrollY.current = event.nativeEvent.contentOffset.y;
+        }}
+      >
         {/* Draft Message Banner */}
         {isDraft && (
           <View
@@ -1362,53 +1369,23 @@ export default function MessageDetailScreen() {
         <View style={styles.bodyContainer}>
           {(showTranslated && translatedData?.bodyHtml) ||
           (!showTranslated && message.bodyHtml) ? (
-            <View style={styles.webViewWrapper}>
-              {Platform.OS === "web" ? (
-                <iframe
-                  srcDoc={getRenderHtml()!}
-                  style={{
-                    width: "100%",
-                    minHeight: 240,
-                    border: "none",
-                    backgroundColor: isDark ? "#111827" : "#FFFFFF",
-                  }}
-                  sandbox="allow-same-origin allow-popups"
-                />
-              ) : (
-                <WebView
-                  originWhitelist={["*"]}
-                  source={{ html: getRenderHtml()! }}
-                  style={[
-                    styles.webView,
-                    {
-                      height: webViewHeight,
-                      backgroundColor: isDark ? "#111827" : "#FFFFFF",
-                    },
-                  ]}
-                  scalesPageToFit={false}
-                  // The view is as tall as the mail, so this only pans sideways and after a pinch.
-                  scrollEnabled
-                  bounces={false}
-                  overScrollMode="never"
-                  directionalLockEnabled
-                  nestedScrollEnabled
-                  setDisplayZoomControls={false}
-                  setSupportMultipleWindows={false}
-                  onShouldStartLoadWithRequest={(request) => {
-                    const action = linkAction(request.url);
-                    if (action === "browser") Linking.openURL(request.url).catch(() => {});
-                    if (action === "compose") composeTo(request.url);
-                    return action === "load";
-                  }}
-                  onMessage={(event) => {
-                    const height = Number(event.nativeEvent.data);
-                    if (!Number.isNaN(height) && height > 0) {
-                      setWebViewHeight(Math.ceil(height));
-                    }
-                  }}
-                />
-              )}
-            </View>
+            <MailBody
+              key={message.id}
+              html={getRenderHtml()!}
+              backgroundColor={isDark ? "#111827" : "#FFFFFF"}
+              onNavigate={(url) => {
+                const action = linkAction(url);
+                if (action === "browser") Linking.openURL(url).catch(() => {});
+                if (action === "compose") composeTo(url);
+                return action === "load";
+              }}
+              onShift={(distance) => {
+                // After the taller mail is laid out; before that the page is too short to scroll to.
+                requestAnimationFrame(() =>
+                  scrollView.current?.scrollTo({ y: scrollY.current + distance, animated: false }),
+                );
+              }}
+            />
           ) : (
             <Text
               selectable
@@ -1934,14 +1911,6 @@ const styles = StyleSheet.create({
   privacyBannerButtonText: {
     fontSize: Typography.sizes.xs,
     fontWeight: Typography.weights.semibold,
-  },
-  webViewWrapper: {
-    minHeight: 300,
-    width: "100%",
-  },
-  webView: {
-    minHeight: 300,
-    width: "100%",
   },
   bodyPlaintext: {
     fontSize: Typography.sizes.base,

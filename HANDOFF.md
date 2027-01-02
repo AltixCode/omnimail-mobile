@@ -1001,3 +1001,7 @@ Screen readers: every touchable has a role, icon-only buttons have names, inbox 
 - iPhone 17 simulator (iOS 27.3): sign-in, calendar with the native picker, print (also cancelled), source and .eml share sheet, archive and Undo, rule delete, folders, vacation reply, preferences and selection in dark, and labels as read from the accessibility tree.
 
 **UNKNOWN:** physical devices; a real VoiceOver or TalkBack session; release builds with the two new native modules; vacation reply reaching an outside sender (server side). Seen once on iOS and not reproduced: the accessibility tree was empty right after the new-event form closed.
+
+**Released 2026-12-25.** iOS 1.0.91 is with the TestFlight internal testers. Android 1.0.92 (same app code) is on Play's internal track as a draft; production still holds draft 1.0.66. The Android job uses Zulu 17 because Adoptium's download API went offline on 2026-12-24; proven by run 137.
+
+**Scrolling on the mail body, 2027-01-02 (not released yet).** On Android a drag that started on the mail did nothing: `nestedScrollEnabled` on the WebView claims every touch, and the view is as tall as the mail. `src/components/MailBody.tsx` now sets it only while two fingers are down, and on Android the view grows with a pinch so the page can scroll all of a zoomed mail. Verified on an Android 15 emulator and an iOS 27.3 simulator (debug builds) with two real newsletters, a long text mail and a 1600 px table: drag, sideways pan; pinch in, scroll to the end and pinch out on Android only. UNKNOWN: physical devices, release builds.
